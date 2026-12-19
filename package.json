@@ -6,9 +6,10 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:netlify": "esbuild netlify/functions/api.ts --bundle --platform=node --target=node20 --format=cjs --outfile=netlify-functions/api.cjs",
     "start": "node server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist server.js netlify-functions",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
