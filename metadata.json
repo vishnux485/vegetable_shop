@@ -1,0 +1,6 @@
+{
+  "name": "FreshHarvest — Smart Vegetable Shopping & Management",
+  "description": "Full-stack smart vegetable shopping and management system with separate Customer, Shopkeeper, and Admin portals, normal ordering, and full-payment-only advance pre-orders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

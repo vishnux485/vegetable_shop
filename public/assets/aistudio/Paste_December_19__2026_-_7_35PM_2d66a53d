@@ -1,0 +1,1344 @@
+# PROJECT: SMART VEGETABLE SHOPPING & MANAGEMENT SYSTEM
+
+## 1. PROJECT OVERVIEW
+
+Build a complete, professional, modern, responsive, full-stack web application called **Smart Vegetable Shopping & Management System**.
+
+The purpose of this application is to provide an online platform where customers can purchase fresh vegetables and book vegetables in advance through a separate Pre-Order system.
+
+The application must have THREE independent interfaces:
+
+1. Admin Interface
+2. Shopkeeper Interface
+3. Customer (End User) Interface
+
+All three interfaces must be connected to the same database and work together seamlessly.
+
+### Main Business Workflow
+
+**ADMIN:**
+- Admin manages vegetables, product prices, inventory and availability.
+- Admin can publish products for normal shopping.
+- Admin can separately enable products for pre-order.
+- Admin manages customer orders and pre-orders.
+- Admin manages shopkeeper accounts.
+
+**CUSTOMER:**
+- Customer creates an account and logs in.
+- Customer browses available vegetables.
+- Customer can place normal orders.
+- Customer can separately place advance pre-orders.
+- Customer makes payments through the payment gateway.
+- Customer receives a unique Order ID or Pre-Order ID.
+- Customer can track order progress.
+
+**SHOPKEEPER:**
+- Shopkeeper logs in.
+- Shopkeeper views normal orders and pre-orders separately.
+- Shopkeeper searches using Order ID or Pre-Order ID.
+- Shopkeeper checks the purchased products and quantities.
+- Shopkeeper prepares the products.
+- Shopkeeper hands over the products to the correct customer.
+- Shopkeeper updates the order status.
+
+**IMPORTANT:** Create a real functional full-stack application, not just a static UI prototype.
+
+---
+
+# 2. DESIGN AND VISUAL REQUIREMENTS
+
+Create a premium-quality vegetable ecommerce website.
+
+### Design Theme
+
+Use a fresh, natural and professional design.
+
+Primary colours:
+- Fresh Green
+- White
+- Light Green
+- Soft Neutral Grey
+
+### Design Style
+
+- Modern ecommerce design.
+- Clean and professional layouts.
+- Attractive vegetable product cards.
+- High-quality vegetable images.
+- Smooth animations.
+- Subtle hover effects.
+- Modern dashboard cards.
+- Professional typography.
+- Consistent icons.
+- Rounded cards and buttons.
+- Proper spacing and alignment.
+- Beautiful charts and tables.
+
+### Responsive Design
+
+The entire application must work properly on:
+- Desktop
+- Laptop
+- Tablet
+- Mobile phones
+
+Create separate responsive layouts for Admin, Shopkeeper and Customer interfaces.
+
+Use a consistent design system across all interfaces.
+
+Do not make the website unnecessarily complicated or overloaded with visual elements.
+
+---
+
+# 3. ADMIN INTERFACE
+
+Create a dedicated Admin Login page.
+
+Only authorized administrators should be able to access the Admin Dashboard.
+
+## 3.1 Admin Login
+
+Login fields:
+- Email Address
+- Password
+- Login Button
+- Forgot Password
+- Password Visibility Toggle
+
+Implement secure authentication.
+
+Protect all Admin routes from unauthorized access.
+
+## 3.2 Admin Dashboard
+
+Create a modern dashboard displaying:
+
+- Total Products
+- Total Categories
+- Total Customers
+- Total Shopkeepers
+- Total Normal Orders
+- Total Pre-Orders
+- Total Revenue
+- Available Stock
+- Pending Orders
+- Completed Orders
+
+Include:
+- Sales overview chart.
+- Daily sales summary.
+- Monthly sales summary.
+- Recent orders.
+- Recent pre-orders.
+- Low-stock alerts.
+- Popular vegetables.
+
+Dashboard figures must come from actual database records.
+
+## 3.3 Product Management
+
+Create a complete Product Management module.
+
+Admin should be able to:
+- Add new vegetables.
+- Upload vegetable images.
+- Edit existing products.
+- Delete products.
+- View all products.
+- Search products.
+- Filter products by category.
+- Enable or disable products.
+
+### Product Information
+
+Each product must contain:
+- Product ID
+- Vegetable Name
+- Vegetable Image
+- Category
+- Description
+- Price
+- Unit
+- Available Quantity
+- Product Status
+- Created Date
+
+Example:
+
+Product Name: Tomato  
+Price: ₹40  
+Unit: Per KG  
+Available Stock: 100 KG  
+Category: Common Vegetables  
+Status: Available
+
+Support different selling units such as:
+- KG
+- Gram
+- Piece
+- Bunch
+- Packet
+
+## 3.4 Category Management
+
+Admin should be able to create, edit and delete categories.
+
+Default categories:
+- Leafy Vegetables
+- Root Vegetables
+- Common Vegetables
+- Seasonal Vegetables
+- Other Vegetables
+
+## 3.5 Inventory Management
+
+Create an inventory management module.
+
+Features:
+- View available stock.
+- Update stock manually.
+- Automatically update stock after successful normal orders.
+- Display low-stock warnings.
+- Display out-of-stock products.
+- Prevent customers from ordering unavailable quantities.
+- Maintain stock movement history.
+
+Provide a configurable low-stock threshold.
+
+## 3.6 Normal Order Management
+
+Admin should be able to:
+- View all normal orders.
+- Search by Order ID.
+- Search by Customer ID.
+- View customer information.
+- View purchased products.
+- View quantities and prices.
+- View total amount.
+- View payment status.
+- View order status.
+- Filter orders by date.
+- Filter orders by status.
+- View order history.
+- Cancel eligible orders.
+- Handle refund requests.
+
+## 3.7 Pre-Order Management
+
+Create a completely separate Pre-Order Management module.
+
+Admin should be able to:
+- View all pre-orders.
+- Search by Pre-Order ID.
+- Search by Customer ID.
+- View customer details.
+- View booked vegetables.
+- View booked quantities.
+- View total booking amount.
+- View full payment amount.
+- View payment status.
+- View expected collection date.
+- Confirm or reject bookings where appropriate.
+- Update collection dates.
+- Cancel eligible pre-orders.
+- Update pre-order status.
+
+Only successfully paid and backend-verified pre-orders should be confirmed and sent for preparation.
+
+## 3.8 Pre-Order Product Management
+
+Admin should control which vegetables are available for advance booking.
+
+Allow Admin to:
+- Enable or disable pre-order availability.
+- Add upcoming vegetables.
+- Set pre-order prices.
+- Set expected availability dates.
+- Set maximum booking quantities.
+- Set minimum booking quantities.
+- Update booking limits.
+- Set available pre-order periods.
+- View total booked quantities.
+
+Only Admin-enabled pre-order products should appear on the customer Pre-Order page.
+
+## 3.9 Customer Management
+
+Admin should be able to:
+- View registered customers.
+- Search customers.
+- View Customer ID.
+- View customer name.
+- View mobile number.
+- View email address.
+- View order history.
+- View pre-order history.
+- Activate or deactivate customer accounts.
+
+## 3.10 Shopkeeper Management
+
+Admin should be able to:
+- Create shopkeeper accounts.
+- Assign shopkeeper names.
+- Assign email addresses.
+- Create or assign login credentials securely.
+- Activate or deactivate shopkeeper accounts.
+- View shopkeeper activity.
+- View orders processed by each shopkeeper.
+
+## 3.11 Reports and Analytics
+
+Create a dedicated Reports section.
+
+Include:
+- Daily Sales Report.
+- Weekly Sales Report.
+- Monthly Sales Report.
+- Normal Order Report.
+- Pre-Order Report.
+- Product-wise Sales Report.
+- Inventory Report.
+- Payment Report.
+- Customer Report.
+
+Include useful charts and tables.
+
+Allow authorized Admin users to export reports as CSV or PDF.
+
+---
+
+# 4. CUSTOMER INTERFACE
+
+Create a beautiful and user-friendly customer shopping website.
+
+Customers must have their own Login and Registration functionality.
+
+## 4.1 Customer Registration
+
+Create a registration page with:
+- Full Name
+- Mobile Number
+- Email Address
+- Password
+- Confirm Password
+- Register Button
+
+After successful registration:
+- Create a unique Customer ID.
+- Save customer details in the database.
+- Create an authenticated customer account.
+- Redirect the customer to the homepage.
+
+Example Customer ID: USR1001.
+
+Validate all registration fields.
+
+## 4.2 Customer Login
+
+Create a professional customer login page.
+
+Fields:
+- Email Address
+- Password
+- Login Button
+- Forgot Password
+- Remember Me
+- Create New Account
+
+Use Supabase Authentication.
+
+Customers should only be able to access their own profile, orders and pre-orders.
+
+## 4.3 Customer Homepage
+
+Create an attractive ecommerce homepage.
+
+Include:
+- Website logo.
+- Navigation bar.
+- Search bar.
+- Shopping cart icon.
+- Customer profile.
+- Vegetable categories.
+- Featured vegetables.
+- Popular vegetables.
+- Fresh vegetables section.
+- Seasonal vegetables.
+- Special offers.
+- Pre-Order promotional section.
+- Footer with contact information.
+
+Display a personalized welcome message after customer login.
+
+## 4.4 Product Browsing
+
+Display vegetables in attractive product cards.
+
+Each product card should contain:
+- Vegetable Image.
+- Vegetable Name.
+- Price.
+- Selling Unit.
+- Availability.
+- Quantity Selector.
+- Add to Cart Button.
+
+Allow customers to:
+- Search vegetables.
+- Filter by category.
+- Sort by price.
+- View product details.
+- Select required quantities.
+
+Only display available products for normal shopping.
+
+---
+
+# 5. NORMAL SHOPPING AND ORDER SYSTEM
+
+Create a dedicated normal shopping workflow.
+
+## 5.1 Shopping Cart
+
+Customers should be able to:
+- Add products to cart.
+- Increase quantity.
+- Decrease quantity.
+- Remove products.
+- View product prices.
+- View individual subtotals.
+- View total amount.
+- Continue shopping.
+- Proceed to checkout.
+
+Calculate all totals automatically.
+
+Validate product stock before checkout.
+
+## 5.2 Checkout
+
+Display:
+- Customer Name.
+- Customer ID.
+- Mobile Number.
+- Email Address.
+- Order Summary.
+- Selected Products.
+- Quantities.
+- Product Prices.
+- Total Amount.
+
+Allow customers to verify their details before placing an order.
+
+## 5.3 Payment Integration
+
+Integrate Razorpay Payment Gateway.
+
+Support payment options offered by Razorpay, including:
+- UPI
+- Debit Cards
+- Credit Cards
+- Net Banking
+- Other available payment methods
+
+Payment requirements:
+- Create payment orders through a secure backend.
+- Calculate the payable amount on the server.
+- Integrate Razorpay Checkout.
+- Verify payment signatures on the backend.
+- Save transaction IDs.
+- Save payment records.
+- Update payment status.
+- Handle failed payments.
+- Handle cancelled payments.
+- Handle pending payments.
+- Prevent duplicate transactions.
+- Prevent duplicate orders.
+
+Use Razorpay Test Mode initially.
+
+Store secret credentials in secure environment variables or backend secrets.
+
+Never expose secret keys in frontend code.
+
+## 5.4 Order Confirmation
+
+After successful verified payment:
+- Generate a unique Order ID.
+- Link the order with Customer ID.
+- Save all purchased products.
+- Save payment information.
+- Display order confirmation.
+
+Example:
+
+Order ID: ORD1001.
+
+Display:
+- Order ID.
+- Customer Name.
+- Products.
+- Quantities.
+- Total Amount.
+- Payment Status.
+- Order Status.
+
+Provide an option to print or save the order receipt.
+
+## 5.5 My Orders
+
+Create a dedicated My Orders page.
+
+Display:
+- Order ID.
+- Order Date.
+- Purchased Products.
+- Quantity.
+- Total Amount.
+- Payment Status.
+- Order Status.
+
+Allow customers to view complete order details and track their orders.
+
+---
+
+# 6. SEPARATE PRE-ORDER SYSTEM
+
+**IMPORTANT:**
+
+The Pre-Order System must be a completely separate module from normal shopping.
+
+Do not mix normal orders and pre-orders in the same customer cart or order processing workflow.
+
+Both systems can share products, customers and payment infrastructure, but must maintain separate booking records and management screens.
+
+## 6.1 Customer Pre-Order Page
+
+Add a separate Pre-Order menu in customer navigation.
+
+Customer navigation:
+- Home
+- Vegetables
+- Pre-Order
+- Shopping Cart
+- My Orders
+- My Pre-Orders
+- My Profile
+
+Display vegetables available for advance booking.
+
+Each Pre-Order product card must contain:
+- Vegetable Image.
+- Vegetable Name.
+- Description.
+- Price.
+- Unit.
+- Expected Availability Date.
+- Maximum Booking Quantity.
+- Pre-Order Availability Status.
+- Pre-Order Now Button.
+
+Only products enabled for pre-order by Admin should appear.
+
+## 6.2 Pre-Order Booking
+
+When customers click Pre-Order Now, open a booking page.
+
+Booking fields:
+- Customer Name.
+- Customer ID.
+- Mobile Number.
+- Vegetable Name.
+- Required Quantity.
+- Unit Price.
+- Total Amount.
+- Expected Collection Date.
+- Additional Notes.
+
+Automatically calculate the total amount.
+
+Prevent booking quantities from exceeding available pre-order limits.
+
+Allow customers to review booking details before proceeding to payment.
+
+## 6.3 Pre-Order Payment Options – FULL PAYMENT ONLY
+
+**IMPORTANT BUSINESS REQUIREMENT: The Pre-Order system must support ONLY 100% FULL PAYMENT during booking.**
+
+Do not provide multiple payment modes for pre-orders.
+
+The following payment options must NOT be available for pre-orders:
+- Partial Advance Payment.
+- Advance Percentage Payment.
+- Pay Remaining Amount at Pickup.
+- Pay at Pickup.
+- Cash on Delivery.
+- Any other split-payment or deferred-payment option.
+
+### Mandatory Full Payment Workflow
+
+1. Customer selects a pre-order product.
+2. Customer enters the required quantity.
+3. System automatically calculates the complete booking amount.
+4. Customer selects the expected collection date.
+5. Customer reviews the booking details and total amount.
+6. Customer proceeds to Razorpay Checkout.
+7. Customer pays 100% of the booking amount.
+8. Backend verifies the Razorpay payment signature.
+9. Backend confirms that the verified payment amount matches the complete booking amount.
+10. Only after successful backend verification, create and confirm the pre-order.
+11. Generate a unique Pre-Order ID, such as PRE1001.
+12. Save the confirmed booking and payment transaction in the database.
+13. Display the booking confirmation to the customer.
+14. Notify the Admin and Shopkeeper dashboards.
+
+**CRITICAL BUSINESS RULE:**
+
+No successful full payment = No confirmed pre-order = No product preparation.
+
+The frontend payment success callback alone must never confirm a pre-order. Backend signature verification and payment amount verification are mandatory.
+
+### Payment Failure and Cancellation
+
+If the customer fails payment, closes the payment window or cancels the transaction:
+
+- Do not confirm the pre-order.
+- Do not generate a confirmed Pre-Order ID.
+- Do not send the booking to the shopkeeper's preparation list.
+- Do not allow product preparation.
+- Display the correct payment failure or cancellation message.
+- Allow the customer to retry payment.
+- Prevent duplicate bookings during payment retries.
+- Ensure the payment amount is not incorrectly recorded as successful.
+
+Unpaid attempts may be stored separately for payment retry and audit purposes, but they must not appear as confirmed pre-orders.
+
+### Pre-Order Payment Status
+
+Use:
+- Awaiting Payment
+- Successful
+- Failed
+- Cancelled
+- Refunded
+
+Only the `Successful` payment status, verified by the backend, can allow a pre-order to become Confirmed.
+
+### Pre-Order Status
+
+Use:
+1. Awaiting Payment
+2. Payment Failed
+3. Payment Cancelled
+4. Confirmed
+5. Preparing
+6. Ready for Pickup
+7. Completed
+8. Cancelled
+
+Only successfully paid and backend-verified pre-orders can move into the Confirmed and preparation workflow.
+
+## 6.4 Pre-Order Confirmation
+
+After successful full payment and backend verification:
+- Generate a unique Pre-Order ID.
+- Link the booking to the Customer ID.
+- Save product information.
+- Save quantity.
+- Save the complete booking amount.
+- Save the successful payment information.
+- Save expected collection date.
+- Set payment status to Successful.
+- Set pre-order status to Confirmed.
+
+Example:
+
+Pre-Order ID: PRE1001.
+
+Display a professional booking confirmation page showing:
+- Pre-Order ID.
+- Customer Name.
+- Product Name.
+- Quantity.
+- Total Amount Paid.
+- Payment Status.
+- Expected Collection Date.
+- Pre-Order Status.
+
+Provide an option to view or print the booking receipt.
+
+## 6.5 My Pre-Orders
+
+Create a separate My Pre-Orders section.
+
+Display:
+- Pre-Order ID.
+- Product Name.
+- Quantity.
+- Booking Date.
+- Expected Collection Date.
+- Total Amount.
+- Payment Status.
+- Pre-Order Status.
+
+Customers must be able to track all their pre-orders separately from normal orders.
+
+Do not display advance amounts or remaining amounts because every pre-order is fully paid during booking.
+
+## 6.6 Pre-Order Status Tracking
+
+Implement:
+1. Awaiting Payment.
+2. Payment Failed.
+3. Payment Cancelled.
+4. Confirmed.
+5. Preparing.
+6. Ready for Pickup.
+7. Completed.
+8. Cancelled.
+
+Display the status using a visual tracking timeline.
+
+Only confirmed and fully paid pre-orders should proceed to preparation.
+
+---
+
+# 7. SHOPKEEPER INTERFACE
+
+Create a separate Shopkeeper Login page.
+
+Shopkeepers must not have access to Admin modules.
+
+## 7.1 Shopkeeper Login
+
+Fields:
+- Email Address.
+- Password.
+- Login Button.
+- Forgot Password.
+
+Use secure authentication.
+
+## 7.2 Shopkeeper Dashboard
+
+Display:
+- Total Orders.
+- New Orders.
+- Pending Orders.
+- Orders Being Prepared.
+- Ready for Pickup.
+- Completed Orders.
+- Total Pre-Orders.
+- Upcoming Collections.
+
+Use modern dashboard cards and tables.
+
+## 7.3 Normal Order Management
+
+Create a dedicated Normal Orders section.
+
+Display all incoming normal orders.
+
+Allow shopkeepers to:
+- Search by Order ID.
+- Search by Customer ID.
+- View customer details.
+- View purchased products.
+- View product quantities.
+- View product prices.
+- View total amount.
+- Verify payment status.
+- Update order status.
+- Prepare products.
+- Confirm product handover.
+
+### Order Search Example
+
+Customer provides:
+
+ORD1001.
+
+Shopkeeper searches ORD1001.
+
+Display the exact order details.
+
+Example:
+
+Customer Name: Arun Kumar
+
+Order ID: ORD1001
+
+Products:
+- Tomato – 2 KG
+- Onion – 1 KG
+- Potato – 3 KG
+
+Total Amount: ₹260
+
+Payment Status: Paid
+
+Order Status: Confirmed.
+
+Shopkeeper can prepare the products and mark the order as Ready for Pickup.
+
+When the customer collects the products, shopkeeper confirms handover and marks the order as Completed.
+
+## 7.4 Pre-Order Management
+
+Create a completely separate Pre-Orders section.
+
+Shopkeepers should be able to:
+- Search by Pre-Order ID.
+- Search by Customer ID.
+- View booked vegetables.
+- View required quantities.
+- View customer information.
+- View complete amount paid.
+- View payment status.
+- View expected collection date.
+- Verify that the payment is successful.
+- Prepare booked vegetables.
+- Mark products as Ready for Pickup.
+- Confirm handover.
+- Mark pre-orders as Completed.
+
+### Mandatory Preparation Restriction
+
+The shopkeeper's actionable pre-order preparation list must display only pre-orders that satisfy ALL these conditions:
+
+1. Payment status is Successful.
+2. Payment has been verified by the backend.
+3. Pre-order status is Confirmed.
+
+Disable the Start Preparation action unless all three conditions are satisfied.
+
+Never allow shopkeepers to prepare:
+- Unpaid pre-orders.
+- Payment-failed pre-orders.
+- Payment-cancelled pre-orders.
+- Unverified pre-orders.
+- Refunded pre-orders.
+- Unconfirmed pre-orders.
+
+Enforce this restriction on the backend, not only through frontend button visibility.
+
+### Upcoming Collections
+
+Provide filters:
+- Today's Collections.
+- Tomorrow's Collections.
+- Upcoming Collections.
+- Completed Collections.
+
+Display upcoming pre-orders in chronological order.
+
+## 7.5 Order History
+
+Maintain separate history pages for:
+- Completed Normal Orders.
+- Completed Pre-Orders.
+
+Allow search and date filtering.
+
+---
+
+# 8. DATABASE AND BACKEND ARCHITECTURE
+
+Use Supabase as the main backend platform.
+
+Technologies:
+
+**Frontend:**
+- React.js
+- TypeScript
+- Tailwind CSS
+- Modern component-based architecture.
+
+**Backend:**
+- Supabase.
+- PostgreSQL.
+- Supabase Authentication.
+- Supabase Edge Functions.
+
+**Storage:**
+- Supabase Storage for vegetable images.
+
+**Payment:**
+- Razorpay.
+
+## 8.1 Database Tables
+
+Create the following tables.
+
+### 1. profiles
+
+Fields:
+- id
+- auth_user_id
+- full_name
+- email
+- mobile_number
+- role
+- status
+- created_at
+
+Roles:
+- admin
+- shopkeeper
+- customer
+
+### 2. customers
+
+Fields:
+- id
+- profile_id
+- customer_id
+- full_name
+- mobile_number
+- email
+- created_at
+
+### 3. shopkeepers
+
+Fields:
+- id
+- profile_id
+- shopkeeper_id
+- full_name
+- email
+- mobile_number
+- status
+- created_at
+
+### 4. categories
+
+Fields:
+- id
+- category_name
+- description
+- status
+- created_at
+
+### 5. products
+
+Fields:
+- id
+- product_name
+- category_id
+- image_url
+- description
+- price
+- unit
+- stock_quantity
+- availability
+- pre_order_enabled
+- created_at
+- updated_at
+
+### 6. orders
+
+Fields:
+- id
+- order_id
+- customer_id
+- total_amount
+- payment_status
+- order_status
+- created_at
+- updated_at
+
+### 7. order_items
+
+Fields:
+- id
+- order_id
+- product_id
+- quantity
+- unit_price
+- subtotal
+
+### 8. pre_orders
+
+Fields:
+- id
+- pre_order_id
+- customer_id
+- product_id
+- quantity
+- unit_price
+- total_amount
+- payment_status
+- pre_order_status
+- expected_collection_date
+- notes
+- created_at
+- updated_at
+
+**Important:** Do not include `advance_amount` or `remaining_amount` fields. Partial payment is not supported for pre-orders.
+
+### 9. payments
+
+Fields:
+- id
+- customer_id
+- order_id
+- pre_order_id
+- payment_gateway
+- transaction_id
+- amount
+- payment_type
+- payment_status
+- created_at
+
+Use this table for both normal orders and pre-orders.
+
+For pre-orders, the recorded successful payment amount must equal the complete booking amount.
+
+### 10. inventory_logs
+
+Fields:
+- id
+- product_id
+- change_type
+- quantity_changed
+- previous_quantity
+- new_quantity
+- reference_id
+- created_at
+
+Create appropriate foreign keys, indexes, constraints and database relationships.
+
+---
+
+# 9. AUTHENTICATION AND SECURITY
+
+Implement secure role-based authentication.
+
+Three roles:
+1. Admin
+2. Shopkeeper
+3. Customer
+
+### Access Permissions
+
+**Admin:**
+- Full access to all administrative modules.
+
+**Shopkeeper:**
+- Access to Normal Orders and Pre-Orders.
+- Access to customer details needed for order fulfilment.
+- No access to Admin management functions.
+
+**Customer:**
+- Access to shopping.
+- Access to their own profile.
+- Access to their own orders.
+- Access to their own pre-orders.
+
+### Security Requirements
+
+- Use Supabase Authentication.
+- Protect authenticated routes.
+- Implement Supabase Row Level Security.
+- Enforce role permissions on the backend.
+- Prevent unauthorized data access.
+- Never store plaintext passwords.
+- Never expose payment secrets.
+- Validate all inputs.
+- Secure payment verification.
+- Prevent unauthorized order modification.
+- Prevent duplicate payments.
+- Prevent duplicate booking submissions.
+
+Admin accounts must be created through a secure authorized setup process. Do not allow public registration as Admin or Shopkeeper.
+
+---
+
+# 10. PAYMENT MANAGEMENT
+
+Create a common secure payment infrastructure for normal orders and pre-orders.
+
+Use Razorpay.
+
+Requirements:
+- Test Mode integration first.
+- Secure backend order creation.
+- Backend payment signature verification.
+- Payment transaction tracking.
+- Payment status updates.
+- Failed payment handling.
+- Cancelled payment handling.
+- Refund handling for eligible transactions.
+- Duplicate payment protection.
+- Payment history.
+
+Payment status values:
+- Pending
+- Successful
+- Failed
+- Cancelled
+- Refunded
+
+Do not mark a transaction as successful until verified by the backend or trusted payment webhook.
+
+**Pre-Order-specific payment rule:**
+
+- Every pre-order requires full payment.
+- The complete booking amount must be paid through Razorpay.
+- Partial payment is not permitted.
+- No remaining balance can be collected at pickup.
+- No pay-at-pickup or COD option is permitted for pre-orders.
+- A pre-order can be confirmed only after successful backend verification of the complete payment.
+- The payment record must match the complete pre-order total.
+- Never allow a partially paid pre-order to enter preparation.
+
+The normal shopping payment workflow remains separate and can support the available Razorpay payment methods.
+
+---
+
+# 11. NOTIFICATION SYSTEM
+
+Implement notification functionality for customers and management users.
+
+**Customer notifications:**
+- Order Placed.
+- Payment Successful.
+- Order Confirmed.
+- Order Ready for Pickup.
+- Order Completed.
+- Pre-Order Payment Successful.
+- Pre-Order Confirmed.
+- Pre-Order Collection Reminder.
+
+**Admin notifications:**
+- New Normal Order.
+- New Successfully Paid and Confirmed Pre-Order.
+- Payment Failure.
+- Low Stock Alert.
+
+**Shopkeeper notifications:**
+- New Normal Order.
+- New Successfully Paid and Confirmed Pre-Order.
+- Upcoming Collection.
+- Order Cancellation.
+
+Use in-app notifications initially.
+
+Keep the architecture ready for optional email or SMS integration.
+
+---
+
+# 12. BUSINESS LOGIC AND DATA CONSISTENCY
+
+This section is extremely important.
+
+Implement all business workflows correctly.
+
+### Normal Order Workflow
+
+Admin adds product  
+→ Customer views product  
+→ Customer adds to cart  
+→ Customer checks out  
+→ Customer pays  
+→ Backend verifies payment  
+→ Order ID generated  
+→ Order appears in Admin Dashboard  
+→ Order appears in Shopkeeper Dashboard  
+→ Shopkeeper prepares products  
+→ Shopkeeper hands over products  
+→ Order marked Completed  
+→ Customer sees updated status.
+
+### Pre-Order Workflow
+
+Admin enables pre-order product  
+→ Customer opens Pre-Order page  
+→ Customer selects vegetable  
+→ Customer enters required quantity  
+→ Customer selects collection date  
+→ System calculates the complete booking amount  
+→ Customer reviews booking details  
+→ Customer pays 100% of the amount through Razorpay  
+→ Backend verifies the payment signature and complete payment amount  
+→ Pre-Order ID generated  
+→ Pre-order is confirmed  
+→ Booking appears in Admin Dashboard  
+→ Fully paid and verified booking appears in Shopkeeper Dashboard  
+→ Shopkeeper prepares products  
+→ Customer collects products  
+→ Shopkeeper confirms handover  
+→ Pre-Order marked Completed  
+→ Customer sees updated status.
+
+**Never generate a confirmed Pre-Order ID or allow preparation before successful full payment verification.**
+
+### Inventory Rules
+
+- Normal orders must validate current stock.
+- Avoid overselling during simultaneous orders.
+- Reserve or deduct stock safely when an order is accepted, according to the chosen inventory policy.
+- Failed payments must not leave stock permanently reserved.
+- Pre-orders must maintain separate booking quantities.
+- Pre-order bookings must not incorrectly reduce normal available stock.
+- When upcoming stock becomes available, Admin should be able to allocate and update the inventory.
+- Maintain inventory logs.
+
+### Order ID Rules
+
+Generate unique identifiers:
+- Customer ID: USR1001.
+- Normal Order ID: ORD1001.
+- Pre-Order ID: PRE1001.
+- Shopkeeper ID: SHP1001.
+
+IDs must be generated securely and must never be duplicated.
+
+---
+
+# 13. NAVIGATION STRUCTURE
+
+### Admin Navigation
+
+- Dashboard
+- Products
+- Categories
+- Inventory
+- Normal Orders
+- Pre-Order Management
+- Customers
+- Shopkeepers
+- Payments
+- Reports
+- Settings
+- Logout
+
+### Customer Navigation
+
+- Home
+- Vegetables
+- Categories
+- Pre-Order
+- Shopping Cart
+- My Orders
+- My Pre-Orders
+- My Profile
+- Logout
+
+### Shopkeeper Navigation
+
+- Dashboard
+- Normal Orders
+- Pre-Orders
+- Search Order
+- Upcoming Collections
+- Completed Orders
+- Completed Pre-Orders
+- Profile
+- Logout
+
+---
+
+# 14. FUNCTIONAL TESTING REQUIREMENTS
+
+Test the following workflows before considering the application complete.
+
+1. Admin can securely log in.
+2. Admin can add a vegetable.
+3. Added vegetable appears on customer website.
+4. Admin can update product price and quantity.
+5. Customer can register.
+6. Customer can log in.
+7. Customer can add vegetables to cart.
+8. Customer can complete a normal order.
+9. Razorpay payment is verified successfully.
+10. Normal Order ID is generated.
+11. Normal order appears in Admin Dashboard.
+12. Normal order appears in Shopkeeper Dashboard.
+13. Shopkeeper can search using Order ID.
+14. Shopkeeper can complete product handover.
+15. Customer can track normal order status.
+16. Admin can enable a vegetable for pre-order.
+17. Customer can place a pre-order.
+18. Customer must pay the complete pre-order amount.
+19. Backend verifies the full payment.
+20. Pre-Order ID is generated only after successful verification.
+21. Pre-order appears separately in Admin Dashboard.
+22. Only fully paid and verified pre-orders appear in the shopkeeper preparation list.
+23. Shopkeeper can search using Pre-Order ID.
+24. Shopkeeper can complete pre-order handover.
+25. Customer can track pre-order status.
+26. Inventory updates correctly.
+27. Unauthorized users cannot access restricted dashboards.
+28. Failed pre-order payments do not create confirmed bookings.
+29. Cancelled pre-order payments do not create confirmed bookings.
+30. Unpaid pre-orders cannot enter preparation.
+31. Partial payment and pay-at-pickup options are not available for pre-orders.
+32. Duplicate payment attempts do not create duplicate confirmed pre-orders.
+
+---
+
+# 15. FINAL DEVELOPMENT INSTRUCTIONS
+
+Build this application as a complete, functional and professional full-stack project.
+
+### Important Development Rules
+
+1. Do not create only frontend mockups.
+2. Do not use hardcoded dashboard numbers as permanent data.
+3. Do not use fake payment success.
+4. Connect all interfaces to the actual Supabase database.
+5. Implement real authentication.
+6. Implement real CRUD operations.
+7. Implement actual order management.
+8. Implement separate normal order and pre-order workflows.
+9. Implement secure payment verification.
+10. Make every major button and form functional.
+11. Use reusable components.
+12. Maintain clean project architecture.
+13. Handle errors and loading states.
+14. Ensure mobile responsiveness.
+15. Preserve existing working functionality when modifying the project.
+
+### Development Sequence
+
+**Phase 1:**
+- Complete UI design.
+- Navigation.
+- Admin Dashboard.
+- Customer Website.
+- Shopkeeper Dashboard.
+
+**Phase 2:**
+- Supabase database.
+- Authentication.
+- Role-based access.
+- Product management.
+- Inventory management.
+
+**Phase 3:**
+- Shopping cart.
+- Normal order workflow.
+- Pre-order workflow.
+- Customer order tracking.
+
+**Phase 4:**
+- Razorpay integration.
+- Payment verification.
+- Payment records.
+- Refund handling.
+
+**Phase 5:**
+- Notifications.
+- Reports.
+- Analytics.
+- Security testing.
+- Complete functional testing.
+
+If any API credentials or external service configuration is missing, create the correct integration structure and clearly identify the required setup. Never pretend that an unconfigured external service is working.
+
+### FINAL GOAL
+
+Deliver a complete, secure, modern and production-oriented Smart Vegetable Shopping & Management System with three connected interfaces, customer authentication, normal online shopping, a separate advance Pre-Order system, online payment integration, inventory management and complete order fulfilment functionality.
+
+**FINAL CRITICAL PRE-ORDER RULE: Every pre-order must be paid in full through Razorpay before confirmation. There must be no partial payment, no advance-only payment, and no pay-at-pickup option. Product preparation can begin only after successful backend verification of the complete payment.**
