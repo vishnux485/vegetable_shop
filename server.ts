@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import fs from 'fs';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
+import { fileURLToPath } from 'url';
 import {
   attachVariants,
   getRazorpayKeyId,
@@ -97,14 +97,80 @@ async function createRazorpayOrderRecord(amountRupees: number, receipt: string):
   };
 }
 
-// Auth middleware
+const SESSION_COOKIE_NAME = 'fh_session';
+
+const parseCookie = (cookieHeader: string | undefined, name: string): string | null => {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return null;
+};
+
+const isSameOriginOrCustomHeader = (req: Request): boolean => {
+  if (req.headers['x-requested-with']) return true;
+  const origin = req.headers.origin;
+  if (!origin || typeof origin !== 'string') return false;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase();
+    const host = String(req.headers.host || '').toLowerCase();
+    return Boolean(originHost && (originHost === fwdHost || originHost === host));
+  } catch {
+    return false;
+  }
+};
+
+const setSessionCookie = (_req: Request, res: Response, token: string): void => {
+  const maxAge = 60 * 60 * 24 * 7; // 7 days
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAge}`
+  );
+};
+
+const clearSessionCookie = (_req: Request, res: Response): void => {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`
+  );
+};
+
+// Auth middleware (accepts Authorization: Bearer token OR HttpOnly session cookie)
 const requireAuth = (req: AuthRequest, res: Response, next: NextFunction): void => {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
+  let token: string | null = null;
+  let authSource: 'bearer' | 'cookie' | null = null;
+
+  if (header && header.startsWith('Bearer ')) {
+    token = header.slice(7).trim();
+    authSource = 'bearer';
+  } else {
+    token = parseCookie(req.headers.cookie, SESSION_COOKIE_NAME);
+    if (token) authSource = 'cookie';
+  }
+
+  if (!token) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
     return;
   }
-  const token = header.slice(7).trim();
+  if (
+    authSource === 'cookie' &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase()) &&
+    !isSameOriginOrCustomHeader(req)
+  ) {
+    res.status(403).json({ error: 'Cross-site state change blocked.' });
+    return;
+  }
   const payload = verifySessionToken(token);
   if (!payload) {
     res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
@@ -130,8 +196,9 @@ const requireRole =
     next();
   };
 
-async function startServer() {
+export function createApiApp(): express.Express {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
 
   // =========================================================================
@@ -177,6 +244,7 @@ async function startServer() {
     store.profiles.push(admin);
     saveStore(store);
     const token = signSessionToken(admin.id, admin.role);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: publicProfile(admin, store) });
   });
 
@@ -243,6 +311,7 @@ async function startServer() {
     saveStore(store);
 
     const token = signSessionToken(profile.id, profile.role);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: publicProfile(profile, store) });
   });
 
@@ -269,7 +338,13 @@ async function startServer() {
       return;
     }
     const token = signSessionToken(user.id, user.role);
+    setSessionCookie(req, res, token);
     res.json({ token, user: publicProfile(user, store) });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthRequest, res) => {
@@ -3059,11 +3134,18 @@ async function startServer() {
     });
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
+
   // =========================================================================
   // VITE / STATIC SERVING
   // =========================================================================
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -3089,7 +3171,21 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+const isServerless = Boolean(
+  process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
+);
+const isDirectEntry = (() => {
+  if (isServerless || !process.argv[1]) return false;
+  try {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+})();
+
+if (isDirectEntry) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

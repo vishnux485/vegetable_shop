@@ -1,21 +1,49 @@
 let authToken: string | null = null;
 
+const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || '')
+  .trim()
+  .replace(/\/+$/, '');
+
+export const buildApiUrl = (path: string): string => {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return API_BASE_URL ? `${API_BASE_URL}${normalized}` : normalized;
+};
+
 export const setAuthToken = (token: string | null): void => {
   authToken = token;
 };
 
 export const getAuthToken = (): string | null => authToken;
 
+export async function logoutSession(): Promise<void> {
+  try {
+    await fetch(buildApiUrl('/api/auth/logout'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'fetch',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+    });
+  } catch {
+    // Clear local state even if network call fails
+  } finally {
+    authToken = null;
+  }
+}
+
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'fetch',
     ...((options.headers as Record<string, string>) || {}),
   };
   if (authToken) {
     headers['Authorization'] = `Bearer ${authToken}`;
   }
-  const res = await fetch(path, {
+  const res = await fetch(buildApiUrl(path), {
     ...options,
+    credentials: 'include',
     headers,
   });
   const text = await res.text();

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Download, FileText, Loader2, ShieldCheck, X } from 'lucide-react';
-import { getAuthToken } from '../lib/api';
+import { buildApiUrl, getAuthToken } from '../lib/api';
 
 interface PaymentProofViewerModalProps {
   submissionId: string;
@@ -29,7 +29,8 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
       setError(null);
       try {
         const token = getAuthToken();
-        const res = await fetch(`/api/payment-proofs/${encodeURIComponent(submissionId)}`, {
+        const res = await fetch(buildApiUrl(`/api/payment-proofs/${encodeURIComponent(submissionId)}`), {
+          credentials: 'include',
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         if (!res.ok) {

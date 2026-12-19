@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AdminPortal } from './components/AdminPortal';
 import { AuthView } from './components/AuthViews';
 import { CustomerPortal } from './components/CustomerPortal';
 import { ShopkeeperPortal } from './components/ShopkeeperPortal';
-import { setAuthToken } from './lib/api';
+import { apiRequest, logoutSession, setAuthToken } from './lib/api';
 import type { AuthSessionUser, UserRole } from './types';
 
 type ActiveRoute =
@@ -16,7 +16,24 @@ export default function App() {
   const [user, setUser] = useState<AuthSessionUser | null>(null);
   const [route, setRoute] = useState<ActiveRoute>({ view: 'customer' });
 
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ user: AuthSessionUser }>('/api/auth/me')
+      .then((res) => {
+        if (active && res?.user) {
+          setUser(res.user);
+        }
+      })
+      .catch(() => {
+        // No active session cookie — stay signed out cleanly
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleLogout = () => {
+    void logoutSession();
     setAuthToken(null);
     setUser(null);
     setRoute({ view: 'customer' });
