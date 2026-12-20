@@ -38,7 +38,33 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { apiRequest, downloadCsv, formatDate, formatDateTime, formatINR } from '../lib/api';
+import { downloadCsv, formatDate, formatDateTime, formatINR } from '../lib/api';
+import {
+  adminAdjustInventory,
+  adminApprovePaymentAndConfirmOrder,
+  adminCreateShopkeeperAccount,
+  adminCreateVariant,
+  adminDeleteCategory,
+  adminDeleteProduct,
+  adminDeleteVariant,
+  adminImportLegacyBackupJson,
+  adminRejectPayment,
+  adminSaveCategory,
+  adminSaveProduct,
+  adminSaveStoreSettings,
+  adminSaveUpiSettings,
+  adminToggleAccountStatus,
+  adminUpdateOrder,
+  adminUpdatePreOrder,
+  adminUpdateVariant,
+  ensureCountersInitialized,
+  fetchAdminSnapshot,
+} from '../lib/firestoreService';
+import {
+  deleteCloudinaryImage,
+  isCloudinaryPublicId,
+  uploadImageToCloudinary,
+} from '../lib/cloudinaryUpload';
 import { NotificationCenter } from './NotificationCenter';
 import { PaymentProofViewerModal } from './PaymentProofViewerModal';
 import { StatusText } from './StatusText';
@@ -49,8 +75,10 @@ import type {
   CustomerRecord,
   InventoryLog,
   ManualUpiSettings,
+  NormalOrderStatus,
   Order,
   PaymentRecord,
+  PaymentTransactionRecord,
   PaymentVerificationSubmission,
   PreOrder,
   Product,
@@ -84,12 +112,18 @@ interface AdminDashboardData {
     total_normal_orders: number;
     total_pre_orders: number;
     total_revenue: number;
+    total_cost: number;
+    total_profit: number;
     normal_revenue: number;
     preorder_revenue: number;
     available_stock: number;
     pending_orders: number;
     completed_orders: number;
-    pending_verifications?: number;
+    pending_verifications: number;
+    cod_pending: number;
+    pending_payments: number;
+    failed_payments: number;
+    refunded_payments: number;
   };
   daily_sales: { date: string; normal: number; preorder: number }[];
   monthly_sales: { month: string; normal: number; preorder: number }[];
@@ -126,29 +160,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   const [customers, setCustomers] = useState<AdminCustomerRow[]>([]);
   const [shopkeepers, setShopkeepers] = useState<ShopkeeperRecord[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [paymentTransactions, setPaymentTransactions] = useState<PaymentTransactionRecord[]>([]);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
   const [upiSettingsDraft, setUpiSettingsDraft] = useState<Partial<ManualUpiSettings>>({
     enabled: true,
     upi_id: '',
     display_name: '',
     qr_image_url: '',
+    qr_public_id: '',
     instructions: '',
   });
-  const [verifications, setVerifications] = useState<PaymentVerificationSubmission[]>([]);
-  const [verificationCounts, setVerificationCounts] = useState({
-    all: 0,
-    pending: 0,
-    approved: 0,
-    rejected: 0,
-  });
+  const [savedUpiPublicId, setSavedUpiPublicId] = useState<string>('');
+  const [stagedQrPublicIds, setStagedQrPublicIds] = useState<string[]>([]);
+  const [allVerifications, setAllVerifications] = useState<PaymentVerificationSubmission[]>([]);
   const [verificationFilter, setVerificationFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('pending');
   const [rejectTarget, setRejectTarget] = useState<PaymentVerificationSubmission | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [verifyBusyId, setVerifyBusyId] = useState<string | null>(null);
   const [viewingProof, setViewingProof] = useState<{ id: string; title: string; utr?: string } | null>(null);
   const [reportData, setReportData] = useState<{
-    product_sales: { product_name: string; unit: string; normal_qty: number; preorder_qty: number; revenue: number }[];
+    product_sales: { product_name: string; unit: string; normal_qty: number; preorder_qty: number; revenue: number; cost: number; profit: number }[];
   } | null>(null);
+  const [imageUploading, setImageUploading] = useState(false);
+  const [productUploadProgress, setProductUploadProgress] = useState(0);
+  const [productUploadError, setProductUploadError] = useState<string | null>(null);
+  const [productSaving, setProductSaving] = useState(false);
+  const [originalProductPublicId, setOriginalProductPublicId] = useState<string>('');
+  const [stagedProductPublicIds, setStagedProductPublicIds] = useState<string[]>([]);
+  const [variantImgUploading, setVariantImgUploading] = useState(false);
+  const [qrUploading, setQrUploading] = useState(false);
+  const [qrUploadProgress, setQrUploadProgress] = useState(0);
+  const [qrUploadError, setQrUploadError] = useState<string | null>(null);
+  const [paymentSaving, setPaymentSaving] = useState(false);
+  const [migrationBusy, setMigrationBusy] = useState(false);
+  const [migrationResult, setMigrationResult] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   // Filters & search
   const [prodSearch, setProdSearch] = useState('');
@@ -177,6 +223,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     stock_quantity: number;
     availability: 'available' | 'out_of_stock' | 'disabled';
     image_url: string;
+    image_public_id?: string;
   }>({
     pack_size: '',
     unit: 'Gram',
@@ -185,6 +232,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     stock_quantity: 25,
     availability: 'available',
     image_url: '',
+    image_public_id: '',
   });
   const [newVariantForm, setNewVariantForm] = useState<{
     pack_size: string;
@@ -194,6 +242,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     stock_quantity: number;
     availability: 'available' | 'out_of_stock' | 'disabled';
     image_url: string;
+    image_public_id?: string;
   }>({
     pack_size: '',
     unit: 'Gram',
@@ -202,6 +251,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     stock_quantity: 25,
     availability: 'available',
     image_url: '',
+    image_public_id: '',
   });
 
   // Category editor
@@ -227,44 +277,149 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   }, []);
 
   const loadAll = useCallback(async () => {
+    setLoading(true);
     try {
-      const [d, p, c, inv, o, pre, cust, shop, pay, sets, rep, upiSet, verif] = await Promise.all([
-        apiRequest<AdminDashboardData>('/api/admin/dashboard'),
-        apiRequest<Product[]>('/api/admin/products'),
-        apiRequest<Category[]>('/api/admin/categories'),
-        apiRequest<{ logs: InventoryLog[]; low_stock_threshold: number }>('/api/admin/inventory'),
-        apiRequest<Order[]>('/api/admin/orders'),
-        apiRequest<PreOrder[]>('/api/admin/preorders'),
-        apiRequest<AdminCustomerRow[]>('/api/admin/customers'),
-        apiRequest<ShopkeeperRecord[]>('/api/admin/shopkeepers'),
-        apiRequest<PaymentRecord[]>('/api/admin/payments'),
-        apiRequest<StoreSettings>('/api/admin/settings'),
-        apiRequest<{ product_sales: { product_name: string; unit: string; normal_qty: number; preorder_qty: number; revenue: number }[] }>('/api/admin/reports'),
-        apiRequest<ManualUpiSettings & { razorpay_configured: boolean }>('/api/admin/payment-settings'),
-        apiRequest<{
-          submissions: PaymentVerificationSubmission[];
-          counts: { all: number; pending: number; approved: number; rejected: number };
-        }>(`/api/admin/payment-verifications?status=${verificationFilter}`),
-      ]);
-      setDashboard(d);
-      setProducts(p);
-      setCategories(c);
-      setLogs(inv.logs);
-      setOrders(o);
-      setPreOrders(pre);
-      setCustomers(cust);
-      setShopkeepers(shop);
-      setPayments(pay);
-      setSettings(sets);
-      setSettingsDraft(sets);
-      setReportData(rep);
-      setUpiSettingsDraft(upiSet);
-      setVerifications(verif.submissions);
-      setVerificationCounts(verif.counts);
+      await ensureCountersInitialized().catch(() => {});
+      const snap = await fetchAdminSnapshot();
+      setProducts(snap.products);
+      setCategories(snap.categories);
+      setLogs(snap.inventoryLogs);
+      setOrders(snap.orders);
+      setPreOrders(snap.preOrders);
+      setShopkeepers(snap.shopkeepers);
+      setPayments(snap.payments);
+      setPaymentTransactions(snap.paymentTransactions);
+      setSettings(snap.settings);
+      setSettingsDraft(snap.settings);
+      setUpiSettingsDraft(snap.upiSettings);
+      setSavedUpiPublicId(snap.upiSettings.qr_public_id || '');
+      setStagedQrPublicIds([]);
+      setAllVerifications(snap.verifications);
+      setReportData({ product_sales: snap.productSales });
+
+      const customerRows: AdminCustomerRow[] = snap.customers.map((c) => ({
+        ...c,
+        orders: snap.orders.filter((o) => o.customer_uid === c.profile_id || o.customer_id === c.customer_id),
+        pre_orders: snap.preOrders.filter((p) => p.customer_uid === c.profile_id || p.customer_id === c.customer_id),
+      }));
+      setCustomers(customerRows);
+
+      const threshold = snap.settings.low_stock_threshold ?? 15;
+      const verifiedOrders = snap.orders.filter((o) => o.payment_verified);
+      const verifiedPre = snap.preOrders.filter((p) => p.payment_verified);
+      const normalRevenue = verifiedOrders.reduce((s, o) => s + o.total_amount, 0);
+      const preorderRevenue = verifiedPre.reduce((s, p) => s + p.total_amount, 0);
+      const totalCost = snap.productSales.reduce((s, r) => s + r.cost, 0);
+      const totalRevenue = normalRevenue + preorderRevenue;
+
+      // Daily sales (last 7 days)
+      const dailyMap = new Map<string, { date: string; normal: number; preorder: number }>();
+      for (let i = 6; i >= 0; i--) {
+        const dt = new Date();
+        dt.setDate(dt.getDate() - i);
+        const key = dt.toISOString().slice(0, 10);
+        dailyMap.set(key, {
+          date: dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
+          normal: 0,
+          preorder: 0,
+        });
+      }
+      verifiedOrders.forEach((o) => {
+        const key = (o.created_at || '').slice(0, 10);
+        const entry = dailyMap.get(key);
+        if (entry) entry.normal += o.total_amount;
+      });
+      verifiedPre.forEach((p) => {
+        const key = (p.created_at || '').slice(0, 10);
+        const entry = dailyMap.get(key);
+        if (entry) entry.preorder += p.total_amount;
+      });
+
+      // Monthly sales
+      const monthlyMap = new Map<string, { month: string; normal: number; preorder: number }>();
+      const addMonth = (iso: string, amount: number, isPre: boolean) => {
+        if (!iso) return;
+        const m = iso.slice(0, 7);
+        const entry = monthlyMap.get(m) || { month: m, normal: 0, preorder: 0 };
+        if (isPre) entry.preorder += amount;
+        else entry.normal += amount;
+        monthlyMap.set(m, entry);
+      };
+      verifiedOrders.forEach((o) => addMonth(o.created_at, o.total_amount, false));
+      verifiedPre.forEach((p) => addMonth(p.created_at, p.total_amount, true));
+
+      const pendingVerif = snap.verifications.filter((v) => v.status === 'Verification Pending').length;
+      const pendingOrders = snap.orders.filter(
+        (o) => !['Completed', 'Delivered', 'Cancelled'].includes(o.order_status)
+      ).length;
+      const completedOrders = snap.orders.filter(
+        (o) => o.order_status === 'Completed' || o.order_status === 'Delivered'
+      ).length;
+
+      setDashboard({
+        metrics: {
+          total_products: snap.products.length,
+          total_categories: snap.categories.length,
+          total_customers: snap.customers.length,
+          total_shopkeepers: snap.shopkeepers.length,
+          total_normal_orders: snap.orders.length,
+          total_pre_orders: snap.preOrders.length,
+          total_revenue: Math.round(totalRevenue * 100) / 100,
+          total_cost: Math.round(totalCost * 100) / 100,
+          total_profit: Math.round((totalRevenue - totalCost) * 100) / 100,
+          normal_revenue: Math.round(normalRevenue * 100) / 100,
+          preorder_revenue: Math.round(preorderRevenue * 100) / 100,
+          available_stock: snap.products.reduce((s, p) => s + p.stock_quantity, 0),
+          pending_orders: pendingOrders,
+          completed_orders: completedOrders,
+          pending_verifications: pendingVerif,
+          cod_pending: snap.orders.filter(
+            (o) => o.payment_method === 'cod' && !o.payment_verified && o.order_status !== 'Cancelled'
+          ).length,
+          pending_payments: snap.payments.filter((p) =>
+            ['Pending', 'Awaiting Payment', 'Verification Pending'].includes(p.payment_status)
+          ).length,
+          failed_payments: snap.payments.filter((p) =>
+            ['Failed', 'Rejected'].includes(p.payment_status)
+          ).length,
+          refunded_payments: snap.payments.filter((p) => p.payment_status === 'Refunded').length,
+        },
+        daily_sales: Array.from(dailyMap.values()),
+        monthly_sales: Array.from(monthlyMap.values()).sort((a, b) => b.month.localeCompare(a.month)),
+        recent_orders: snap.orders.slice(0, 6),
+        recent_preorders: snap.preOrders.slice(0, 6),
+        low_stock_products: snap.products.filter((p) => p.stock_quantity <= threshold),
+        popular_vegetables: snap.productSales
+          .slice(0, 6)
+          .map((r) => ({ name: r.product_name, sold: r.normal_qty + r.preorder_qty, revenue: r.revenue })),
+      });
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to load admin data.');
+    } finally {
+      setLoading(false);
     }
-  }, [showToast, verificationFilter]);
+  }, [showToast]);
+
+  const verificationCounts = useMemo(
+    () => ({
+      all: allVerifications.length,
+      pending: allVerifications.filter((v) => v.status === 'Verification Pending').length,
+      approved: allVerifications.filter((v) => v.status === 'Approved').length,
+      rejected: allVerifications.filter((v) => v.status === 'Rejected').length,
+    }),
+    [allVerifications]
+  );
+
+  const verifications = useMemo(() => {
+    if (verificationFilter === 'all') return allVerifications;
+    if (verificationFilter === 'pending') {
+      return allVerifications.filter((v) => v.status === 'Verification Pending');
+    }
+    if (verificationFilter === 'approved') {
+      return allVerifications.filter((v) => v.status === 'Approved');
+    }
+    return allVerifications.filter((v) => v.status === 'Rejected');
+  }, [allVerifications, verificationFilter]);
 
   useEffect(() => {
     loadAll();
@@ -292,48 +447,135 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     });
   }, [orders, orderSearch, orderStatusFilter]);
 
-  const handleImageFile = (file: File | undefined) => {
-    if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      showToast('err', 'Please select an image smaller than 2 MB.');
-      return;
+  const openProductEditor = (product: Partial<Product>) => {
+    setProductUploadError(null);
+    setProductUploadProgress(0);
+    setOriginalProductPublicId(product.image_public_id || '');
+    setStagedProductPublicIds([]);
+    setEditingProduct({ ...product });
+  };
+
+  const closeProductEditor = async () => {
+    const toCleanup = [...stagedProductPublicIds];
+    setEditingProduct(null);
+    setProductUploadError(null);
+    setProductUploadProgress(0);
+    setOriginalProductPublicId('');
+    setStagedProductPublicIds([]);
+    await Promise.allSettled(
+      toCleanup
+        .filter((pid) => isCloudinaryPublicId(pid) && pid !== originalProductPublicId)
+        .map((pid) => deleteCloudinaryImage(pid))
+    );
+  };
+
+  const handleImageFile = async (file: File | undefined) => {
+    if (!file || imageUploading) return;
+    setProductUploadError(null);
+    setProductUploadProgress(0);
+    setImageUploading(true);
+    try {
+      const uploaded = await uploadImageToCloudinary(file, 'product', setProductUploadProgress);
+      setStagedProductPublicIds((prev) => [...prev, uploaded.publicId]);
+      setEditingProduct((prev) => ({
+        ...(prev || {}),
+        image_url: uploaded.secureUrl,
+        image_public_id: uploaded.publicId,
+      }));
+      showToast('ok', 'Image uploaded to Cloudinary. Click "Save Vegetable" to publish it.');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Image upload failed.';
+      setProductUploadError(message);
+      showToast('err', message);
+    } finally {
+      setImageUploading(false);
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setEditingProduct((prev) => ({ ...(prev || {}), image_url: reader.result as string }));
-      }
-    };
-    reader.readAsDataURL(file);
+  };
+
+  const removeProductImage = () => {
+    setProductUploadError(null);
+    setProductUploadProgress(0);
+    setEditingProduct((prev) => ({
+      ...(prev || {}),
+      image_url: '',
+      image_public_id: '',
+    }));
   };
 
   const saveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingProduct) return;
+    if (!editingProduct || productSaving || imageUploading) return;
+    if (!editingProduct.category_id && categories.length === 0) {
+      showToast('err', 'Create a category first before adding a product.');
+      return;
+    }
+    setProductSaving(true);
     try {
-      if (editingProduct.id) {
-        await apiRequest(`/api/admin/products/${editingProduct.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(editingProduct),
-        });
-        showToast('ok', 'Product updated.');
-      } else {
-        await apiRequest('/api/admin/products', {
-          method: 'POST',
-          body: JSON.stringify(editingProduct),
-        });
-        showToast('ok', 'New vegetable added.');
+      const catId = editingProduct.category_id || categories[0]?.id || '';
+      const finalPublicId = editingProduct.image_url ? (editingProduct.image_public_id || '') : '';
+      await adminSaveProduct(editingProduct.id || null, {
+        product_name: editingProduct.product_name || '',
+        category_id: catId,
+        image_url: editingProduct.image_url || '',
+        image_public_id: finalPublicId,
+        description: editingProduct.description || '',
+        price: Number(editingProduct.price || 0),
+        purchase_cost: Number(editingProduct.purchase_cost || 0),
+        unit: editingProduct.unit || 'KG',
+        stock_quantity: Number(editingProduct.stock_quantity || 0),
+        availability: editingProduct.availability || 'available',
+        featured: Boolean(editingProduct.featured),
+        seasonal: Boolean(editingProduct.seasonal),
+        offer_label: editingProduct.offer_label || '',
+        pre_order_enabled: Boolean(editingProduct.pre_order_enabled),
+        pre_order_price: Number(editingProduct.pre_order_price ?? editingProduct.price ?? 0),
+        pre_order_expected_date: editingProduct.pre_order_expected_date || '',
+        pre_order_min_qty: Number(editingProduct.pre_order_min_qty || 1),
+        pre_order_max_qty: Number(editingProduct.pre_order_max_qty || 20),
+        pre_order_window_start: editingProduct.pre_order_window_start || '',
+        pre_order_window_end: editingProduct.pre_order_window_end || '',
+        existingCode: editingProduct.product_code,
+        existingBookedQty: editingProduct.pre_order_booked_qty,
+      });
+
+      // Safely delete replaced or intermediate Cloudinary assets only after Firestore save succeeds
+      const candidates = new Set<string>([...stagedProductPublicIds]);
+      if (originalProductPublicId && originalProductPublicId !== finalPublicId) {
+        candidates.add(originalProductPublicId);
       }
+      candidates.delete(finalPublicId);
+      const deletes = Array.from(candidates).filter((pid) => isCloudinaryPublicId(pid));
+      if (deletes.length > 0) {
+        await Promise.allSettled(deletes.map((pid) => deleteCloudinaryImage(pid)));
+      }
+
+      showToast('ok', editingProduct.id ? 'Product updated.' : 'New vegetable added.');
       setEditingProduct(null);
+      setOriginalProductPublicId('');
+      setStagedProductPublicIds([]);
+      setProductUploadProgress(0);
+      setProductUploadError(null);
       loadAll();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Unable to save product.');
+    } finally {
+      setProductSaving(false);
     }
   };
 
   const deleteProduct = async (id: string) => {
+    const target = products.find((p) => p.id === id);
+    const oldPublicIds = new Set<string>();
+    if (target?.image_public_id) oldPublicIds.add(target.image_public_id);
+    target?.variants?.forEach((v) => {
+      if (v.image_public_id) oldPublicIds.add(v.image_public_id);
+    });
     try {
-      await apiRequest(`/api/admin/products/${id}`, { method: 'DELETE' });
+      await adminDeleteProduct(id);
+      const toDelete = Array.from(oldPublicIds).filter((pid) => isCloudinaryPublicId(pid));
+      if (toDelete.length > 0) {
+        await Promise.allSettled(toDelete.map((pid) => deleteCloudinaryImage(pid)));
+      }
       showToast('ok', 'Product deleted.');
       loadAll();
     } catch (err) {
@@ -343,9 +585,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
 
   const toggleProductField = async (p: Product, patch: Partial<Product>) => {
     try {
-      await apiRequest(`/api/admin/products/${p.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
+      const merged = { ...p, ...patch };
+      await adminSaveProduct(p.id, {
+        product_name: merged.product_name,
+        category_id: merged.category_id,
+        image_url: merged.image_url,
+        image_public_id: merged.image_public_id,
+        description: merged.description,
+        price: merged.price,
+        purchase_cost: merged.purchase_cost,
+        unit: merged.unit,
+        stock_quantity: merged.stock_quantity,
+        availability: merged.availability,
+        featured: merged.featured,
+        seasonal: merged.seasonal,
+        offer_label: merged.offer_label,
+        pre_order_enabled: merged.pre_order_enabled,
+        pre_order_price: merged.pre_order_price,
+        pre_order_expected_date: merged.pre_order_expected_date,
+        pre_order_min_qty: merged.pre_order_min_qty,
+        pre_order_max_qty: merged.pre_order_max_qty,
+        pre_order_window_start: merged.pre_order_window_start,
+        pre_order_window_end: merged.pre_order_window_end,
+        existingCode: merged.product_code,
+        existingBookedQty: merged.pre_order_booked_qty,
       });
       loadAll();
     } catch (err) {
@@ -364,42 +627,43 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
       stock_quantity: 20,
       availability: 'available',
       image_url: '',
+      image_public_id: '',
     });
-    setVariantLoading(true);
-    try {
-      const list = await apiRequest<ProductVariant[]>(`/api/admin/products/${product.id}/variants`);
-      setVariantList(list);
-    } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Failed to load variants.');
-      setVariantList(product.variants || []);
-    } finally {
-      setVariantLoading(false);
-    }
+    setVariantLoading(false);
+    setVariantList(product.variants || []);
   };
 
   const refreshVariants = async (productId: string) => {
-    const list = await apiRequest<ProductVariant[]>(`/api/admin/products/${productId}/variants`);
-    setVariantList(list);
-    loadAll();
+    const snap = await fetchAdminSnapshot();
+    const updated = snap.products.find((p) => p.id === productId);
+    setProducts(snap.products);
+    setVariantList(updated?.variants || []);
   };
 
-  const handleVariantImage = (file: File | undefined, target: 'new' | 'edit') => {
-    if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      showToast('err', 'Please select an image smaller than 2 MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        if (target === 'new') {
-          setNewVariantForm((prev) => ({ ...prev, image_url: reader.result as string }));
-        } else {
-          setVariantDraft((prev) => ({ ...prev, image_url: reader.result as string }));
-        }
+  const handleVariantImage = async (file: File | undefined, target: 'new' | 'edit') => {
+    if (!file || variantImgUploading) return;
+    setVariantImgUploading(true);
+    try {
+      const uploaded = await uploadImageToCloudinary(file, 'product');
+      if (target === 'new') {
+        setNewVariantForm((prev) => ({
+          ...prev,
+          image_url: uploaded.secureUrl,
+          image_public_id: uploaded.publicId,
+        }));
+      } else {
+        setVariantDraft((prev) => ({
+          ...prev,
+          image_url: uploaded.secureUrl,
+          image_public_id: uploaded.publicId,
+        }));
       }
-    };
-    reader.readAsDataURL(file);
+      showToast('ok', 'Variant image uploaded to Cloudinary.');
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Variant image upload failed.');
+    } finally {
+      setVariantImgUploading(false);
+    }
   };
 
   const createVariant = async (e: React.FormEvent) => {
@@ -407,13 +671,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     if (!variantModalProduct) return;
     setVariantBusy(true);
     try {
-      const created = await apiRequest<ProductVariant>(
-        `/api/admin/products/${variantModalProduct.id}/variants`,
-        {
-          method: 'POST',
-          body: JSON.stringify(newVariantForm),
-        }
-      );
+      const created = await adminCreateVariant(variantModalProduct.id, newVariantForm);
       showToast('ok', `Added variant #${created.variant_code} (${created.pack_size}).`);
       setNewVariantForm({
         pack_size: '',
@@ -442,17 +700,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
       stock_quantity: v.stock_quantity,
       availability: v.availability,
       image_url: v.image_url || '',
+      image_public_id: v.image_public_id || '',
     });
   };
 
   const saveVariantEdit = async (v: ProductVariant) => {
     if (!variantModalProduct) return;
     setVariantBusy(true);
+    const oldPublicId = v.image_public_id || '';
+    const nextPublicId = variantDraft.image_url ? (variantDraft.image_public_id || '') : '';
     try {
-      await apiRequest(`/api/admin/variants/${v.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(variantDraft),
-      });
+      await adminUpdateVariant(v, variantDraft);
+      if (oldPublicId && oldPublicId !== nextPublicId && isCloudinaryPublicId(oldPublicId)) {
+        await deleteCloudinaryImage(oldPublicId).catch(() => {});
+      }
       showToast('ok', `Updated variant #${v.variant_code}.`);
       setEditingVariantId(null);
       await refreshVariants(variantModalProduct.id);
@@ -467,17 +728,28 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     if (!variantModalProduct) return;
     setVariantBusy(true);
     try {
-      const res = await apiRequest<{ action?: string; message?: string }>(
-        `/api/admin/variants/${v.id}`,
-        { method: 'DELETE' }
-      );
-      showToast(
-        'ok',
-        res.message ||
-          (res.action === 'disabled'
-            ? `Variant #${v.variant_code} disabled to preserve order history.`
-            : `Variant #${v.variant_code} deleted.`)
-      );
+      const hasHistory =
+        orders.some((o) => o.items.some((it) => it.variant_id === v.id)) ||
+        preOrders.some((p) => p.variant_id === v.id);
+      if (hasHistory) {
+        await adminUpdateVariant(v, {
+          pack_size: v.pack_size,
+          unit: v.unit,
+          price: v.price,
+          pre_order_price: v.pre_order_price,
+          stock_quantity: v.stock_quantity,
+          availability: 'disabled',
+          image_url: v.image_url,
+          image_public_id: v.image_public_id,
+        });
+        showToast('ok', `Variant #${v.variant_code} disabled to preserve order history.`);
+      } else {
+        await adminDeleteVariant(v.id);
+        if (v.image_public_id && isCloudinaryPublicId(v.image_public_id)) {
+          await deleteCloudinaryImage(v.image_public_id).catch(() => {});
+        }
+        showToast('ok', `Variant #${v.variant_code} deleted.`);
+      }
       await refreshVariants(variantModalProduct.id);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Could not remove variant.');
@@ -489,19 +761,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   const saveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      if (editingCatId) {
-        await apiRequest(`/api/admin/categories/${editingCatId}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ category_name: catName, description: catDesc }),
-        });
-        showToast('ok', 'Category updated.');
-      } else {
-        await apiRequest('/api/admin/categories', {
-          method: 'POST',
-          body: JSON.stringify({ category_name: catName, description: catDesc }),
-        });
-        showToast('ok', 'Category created.');
-      }
+      await adminSaveCategory(editingCatId, {
+        category_name: catName,
+        description: catDesc,
+        status: 'active',
+      });
+      showToast('ok', editingCatId ? 'Category updated.' : 'Category created.');
       setCatName('');
       setCatDesc('');
       setEditingCatId(null);
@@ -512,8 +777,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   };
 
   const deleteCategory = async (id: string) => {
+    const linked = products.filter((p) => p.category_id === id).length;
+    if (linked > 0) {
+      showToast('err', `Cannot delete category while ${linked} product(s) are assigned to it.`);
+      return;
+    }
     try {
-      await apiRequest(`/api/admin/categories/${id}`, { method: 'DELETE' });
+      await adminDeleteCategory(id);
       showToast('ok', 'Category deleted.');
       loadAll();
     } catch (err) {
@@ -525,14 +795,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     e.preventDefault();
     if (!adjustProd) return;
     try {
-      await apiRequest('/api/admin/inventory/adjust', {
-        method: 'POST',
-        body: JSON.stringify({
-          product_id: adjustProd.id,
-          mode: adjustMode,
-          quantity: adjustQty,
-          note: adjustNote,
-        }),
+      await adminAdjustInventory({
+        actorUid: user.id,
+        product: adjustProd,
+        mode: adjustMode,
+        quantity: adjustQty,
+        note: adjustNote,
       });
       showToast('ok', `Stock updated for ${adjustProd.product_name}.`);
       setAdjustProd(null);
@@ -543,25 +811,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     }
   };
 
-  const orderAction = async (id: string, action: 'cancel' | 'refund') => {
+  const orderAction = async (
+    order: Order,
+    updates: { order_status?: NormalOrderStatus; action?: 'cancel' | 'refund'; markCodPaid?: boolean }
+  ) => {
     try {
-      await apiRequest(`/api/admin/orders/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ action }),
+      await adminUpdateOrder(user, order, {
+        order_status: updates.order_status,
+        payment_status: updates.markCodPaid ? 'Paid' : undefined,
+        action: updates.action,
       });
-      showToast('ok', `Order ${action} completed.`);
+      showToast('ok', 'Order updated.');
       loadAll();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Order action failed.');
     }
   };
 
-  const preOrderAction = async (id: string, patch: { action?: 'cancel' | 'refund'; expected_collection_date?: string }) => {
+  const preOrderAction = async (
+    preOrder: PreOrder,
+    patch: { action?: 'cancel' | 'refund'; expected_collection_date?: string }
+  ) => {
     try {
-      await apiRequest(`/api/admin/preorders/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
+      await adminUpdatePreOrder(user, preOrder, patch);
       showToast('ok', 'Pre-order updated.');
       loadAll();
     } catch (err) {
@@ -571,10 +843,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
 
   const toggleAccountStatus = async (type: 'customers' | 'shopkeepers', id: string, status: 'active' | 'inactive') => {
     try {
-      await apiRequest(`/api/admin/${type}/${id}/status`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      });
+      await adminToggleAccountStatus(type, id, status);
       showToast('ok', `Account set to ${status}.`);
       loadAll();
     } catch (err) {
@@ -585,10 +854,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   const createShopkeeper = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiRequest('/api/admin/shopkeepers', {
-        method: 'POST',
-        body: JSON.stringify(skForm),
-      });
+      await adminCreateShopkeeperAccount(skForm);
       setSkForm({ full_name: '', email: '', mobile_number: '', password: '' });
       showToast('ok', 'Shopkeeper account created.');
       loadAll();
@@ -600,10 +866,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiRequest('/api/admin/settings', {
-        method: 'PATCH',
-        body: JSON.stringify(settingsDraft),
-      });
+      await adminSaveStoreSettings(settingsDraft);
       showToast('ok', 'Store settings saved.');
       loadAll();
     } catch (err) {
@@ -611,51 +874,84 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     }
   };
 
-  const handleQrFile = (file: File | undefined) => {
-    if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type.toLowerCase())) {
-      showToast('err', 'Upload a PNG, JPG, or WEBP QR code image.');
-      return;
+  const handleQrFile = async (file: File | undefined) => {
+    if (!file || qrUploading) return;
+    setQrUploadError(null);
+    setQrUploadProgress(0);
+    setQrUploading(true);
+    try {
+      const uploaded = await uploadImageToCloudinary(file, 'payment_qr', setQrUploadProgress);
+      setStagedQrPublicIds((prev) => [...prev, uploaded.publicId]);
+      setUpiSettingsDraft((prev) => ({
+        ...prev,
+        qr_image_url: uploaded.secureUrl,
+        qr_public_id: uploaded.publicId,
+      }));
+      showToast('ok', 'QR code uploaded to Cloudinary. Click "Save Payment Settings" to publish it.');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'QR upload failed.';
+      setQrUploadError(message);
+      showToast('err', message);
+    } finally {
+      setQrUploading(false);
     }
-    if (file.size > 2 * 1024 * 1024) {
-      showToast('err', 'QR code image must be smaller than 2 MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setUpiSettingsDraft((prev) => ({ ...prev, qr_image_url: reader.result as string }));
-      }
-    };
-    reader.readAsDataURL(file);
+  };
+
+  const removeQrImage = () => {
+    setQrUploadError(null);
+    setQrUploadProgress(0);
+    setUpiSettingsDraft((prev) => ({
+      ...prev,
+      qr_image_url: '',
+      qr_public_id: '',
+    }));
   };
 
   const savePaymentSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (paymentSaving || qrUploading) return;
+    setPaymentSaving(true);
     try {
-      await apiRequest('/api/admin/payment-settings', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          enabled: Boolean(upiSettingsDraft.enabled),
-          upi_id: upiSettingsDraft.upi_id || '',
-          display_name: upiSettingsDraft.display_name || '',
-          qr_image_url: upiSettingsDraft.qr_image_url || '',
-          instructions: upiSettingsDraft.instructions || '',
-        }),
+      const finalQrUrl = upiSettingsDraft.qr_image_url || '';
+      const finalQrPublicId = finalQrUrl ? (upiSettingsDraft.qr_public_id || '') : '';
+      await adminSaveUpiSettings({
+        enabled: Boolean(upiSettingsDraft.enabled),
+        upi_id: upiSettingsDraft.upi_id || '',
+        display_name: upiSettingsDraft.display_name || '',
+        qr_image_url: finalQrUrl,
+        qr_public_id: finalQrPublicId,
+        instructions: upiSettingsDraft.instructions || '',
+        updated_at: new Date().toISOString(),
       });
+
+      // Safely delete previous / unused QR assets only after Firestore save succeeds
+      const candidates = new Set<string>([...stagedQrPublicIds]);
+      if (savedUpiPublicId && savedUpiPublicId !== finalQrPublicId) {
+        candidates.add(savedUpiPublicId);
+      }
+      candidates.delete(finalQrPublicId);
+      const deletes = Array.from(candidates).filter((pid) => isCloudinaryPublicId(pid));
+      if (deletes.length > 0) {
+        await Promise.allSettled(deletes.map((pid) => deleteCloudinaryImage(pid)));
+      }
+
+      setSavedUpiPublicId(finalQrPublicId);
+      setStagedQrPublicIds([]);
+      setQrUploadProgress(0);
+      setQrUploadError(null);
       showToast('ok', 'Manual UPI payment settings saved.');
       loadAll();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to save payment settings.');
+    } finally {
+      setPaymentSaving(false);
     }
   };
 
   const approvePayment = async (submission: PaymentVerificationSubmission) => {
     setVerifyBusyId(submission.id);
     try {
-      await apiRequest(`/api/admin/payment-verifications/${submission.id}/approve`, {
-        method: 'POST',
-      });
+      await adminApprovePaymentAndConfirmOrder(user, submission);
       showToast('ok', `Order ${submission.order_ref} confirmed and sent to shopkeeper.`);
       loadAll();
     } catch (err) {
@@ -674,10 +970,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     }
     setVerifyBusyId(rejectTarget.id);
     try {
-      await apiRequest(`/api/admin/payment-verifications/${rejectTarget.id}/reject`, {
-        method: 'POST',
-        body: JSON.stringify({ rejection_reason: rejectReason.trim() }),
-      });
+      await adminRejectPayment(user, rejectTarget, rejectReason.trim());
       showToast('ok', `Payment proof rejected for ${rejectTarget.order_ref}. Customer notified.`);
       setRejectTarget(null);
       setRejectReason('');
@@ -689,15 +982,48 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     }
   };
 
+  const handleLegacyImport = async (file: File | undefined) => {
+    if (!file) return;
+    setMigrationBusy(true);
+    setMigrationResult(null);
+    try {
+      const text = await file.text();
+      const res = await adminImportLegacyBackupJson(text);
+      const summary = `Imported ${res.categories} categories, ${res.products} products (with costs & price-free shopkeeper mirrors), and ${res.variants} variants.`;
+      setMigrationResult(summary);
+      showToast('ok', summary);
+      loadAll();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Legacy backup import failed.');
+    } finally {
+      setMigrationBusy(false);
+    }
+  };
+
+  const exportSnapshotJson = () => {
+    const payload = JSON.stringify(
+      { categories, products, orders, preOrders, customers, shopkeepers, payments, paymentTransactions, settings },
+      null,
+      2
+    );
+    const blob = new Blob([payload], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `freshharvest-firestore-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const exportCurrentReportCsv = () => {
     if (reportView === 'daily' && dashboard) {
       downloadCsv('daily-sales.csv', ['Date', 'Normal Sales (INR)', 'Pre-Order Sales (INR)'], dashboard.daily_sales.map((d) => [d.date, d.normal, d.preorder]));
     } else if (reportView === 'normal') {
-      downloadCsv('normal-orders.csv', ['Order ID', 'Customer ID', 'Customer', 'Total (INR)', 'Payment', 'Status', 'Date'], orders.map((o) => [o.order_id, o.customer_id, o.customer_name, o.total_amount, o.payment_status, o.order_status, o.created_at]));
+      downloadCsv('normal-orders.csv', ['Order ID', 'Customer ID', 'Customer', 'Method', 'Total (INR)', 'Payment', 'Status', 'Date'], orders.map((o) => [o.order_id, o.customer_id, o.customer_name, o.payment_method, o.total_amount, o.payment_status, o.order_status, o.created_at]));
     } else if (reportView === 'preorder') {
       downloadCsv('pre-orders.csv', ['Pre-Order ID', 'Customer ID', 'Product', 'Qty', 'Total (INR)', 'Collection Date', 'Payment', 'Status'], preOrders.map((p) => [p.pre_order_id || 'UNCONFIRMED', p.customer_id, p.product_name, p.quantity, p.total_amount, p.expected_collection_date, p.payment_status, p.pre_order_status]));
     } else if (reportView === 'product' && reportData) {
-      downloadCsv('product-sales.csv', ['Product', 'Unit', 'Normal Qty', 'Pre-Order Qty', 'Revenue (INR)'], reportData.product_sales.map((r) => [r.product_name, r.unit, r.normal_qty, r.preorder_qty, r.revenue]));
+      downloadCsv('product-sales.csv', ['Product', 'Unit', 'Normal Qty', 'Pre-Order Qty', 'Revenue (INR)', 'Cost (INR)', 'Profit (INR)'], reportData.product_sales.map((r) => [r.product_name, r.unit, r.normal_qty, r.preorder_qty, r.revenue, r.cost, r.profit]));
     } else if (reportView === 'inventory') {
       downloadCsv('inventory-report.csv', ['Code', 'Product', 'Stock', 'Unit', 'Availability', 'Pre-Order Booked'], products.map((p) => [p.product_code, p.product_name, p.stock_quantity, p.unit, p.availability, p.pre_order_booked_qty]));
     } else if (reportView === 'payments') {
@@ -807,7 +1133,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
               <span className="font-semibold text-slate-900 capitalize">{tab.replace('_', ' ')}</span>
             </p>
           </div>
-          <NotificationCenter enabled={true} />
+          <NotificationCenter enabled={true} user={user} />
         </header>
 
         {toast && (
@@ -817,6 +1143,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         )}
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8">
+          {loading && !dashboard && (
+            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+              Loading live store data from Firestore…
+            </div>
+          )}
           {/* 1. DASHBOARD */}
           {tab === 'dashboard' && dashboard && (
             <div className="space-y-6">
@@ -833,10 +1164,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   { label: 'Normal Orders', value: dashboard.metrics.total_normal_orders },
                   { label: 'Pre-Orders', value: dashboard.metrics.total_pre_orders },
                   { label: 'Total Revenue', value: formatINR(dashboard.metrics.total_revenue) },
-                  { label: 'Available Stock', value: dashboard.metrics.available_stock },
+                  { label: 'Purchase Cost', value: formatINR(dashboard.metrics.total_cost) },
+                  { label: 'Est. Profit', value: formatINR(dashboard.metrics.total_profit) },
+                  { label: 'COD Pending', value: dashboard.metrics.cod_pending },
                   {
                     label: 'Pending Verifications',
-                    value: dashboard.metrics.pending_verifications ?? verificationCounts.pending,
+                    value: dashboard.metrics.pending_verifications,
                     onClick: () => setTab('verifications'),
                   },
                   { label: 'Completed Orders', value: dashboard.metrics.completed_orders },
@@ -1139,15 +1472,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                 <button
                   type="button"
                   onClick={() =>
-                    setEditingProduct({
+                    openProductEditor({
                       product_name: '',
                       category_id: categories[0]?.id || '',
                       description: '',
                       price: 40,
+                      purchase_cost: 0,
                       unit: 'KG',
                       stock_quantity: 50,
                       availability: 'available',
                       image_url: '',
+                      image_public_id: '',
                       pre_order_enabled: false,
                     })
                   }
@@ -1184,7 +1519,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                     <tr>
                       <th className="px-4 py-3 font-semibold">Vegetable</th>
                       <th className="px-4 py-3 font-semibold">Category</th>
-                      <th className="px-4 py-3 text-right font-semibold">Price</th>
+                      <th className="px-4 py-3 text-right font-semibold">Selling Price</th>
+                      <th className="px-4 py-3 text-right font-semibold">Cost (Admin)</th>
                       <th className="px-4 py-3 text-right font-semibold">Stock</th>
                       <th className="px-4 py-3 font-semibold">Status</th>
                       <th className="px-4 py-3 font-semibold">Pre-Order</th>
@@ -1205,6 +1541,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                         </td>
                         <td className="px-4 py-3 text-xs text-slate-600">{catMap.get(p.category_id) || '—'}</td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(p.price)}/{p.unit}</td>
+                        <td className="px-4 py-3 text-right font-mono text-xs text-slate-500 tabular-nums">{formatINR(p.purchase_cost ?? 0)}</td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums">{p.stock_quantity}</td>
                         <td className="px-4 py-3">
                           <StatusText status={p.availability === 'disabled' ? 'Disabled' : p.stock_quantity === 0 ? 'Out of Stock' : p.stock_quantity <= threshold ? 'Low Stock' : 'Available'} />
@@ -1231,7 +1568,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                               <Layers className="h-3.5 w-3.5" />
                               Variants ({(p.variants || []).length})
                             </button>
-                            <button type="button" onClick={() => setEditingProduct(p)} className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900" aria-label="Edit">
+                            <button type="button" onClick={() => openProductEditor(p)} className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900" aria-label="Edit">
                               <Pencil className="h-4 w-4" />
                             </button>
                             <button type="button" onClick={() => deleteProduct(p.id)} className="rounded p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-700" aria-label="Delete">
@@ -1494,16 +1831,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                           <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(o.total_amount)}</td>
                           <td className="px-4 py-3"><StatusText status={o.payment_status} /></td>
                           <td className="px-4 py-3"><StatusText status={o.order_status} /></td>
-                          <td className="px-4 py-3 text-right text-xs">
-                            {o.order_status !== 'Completed' && o.order_status !== 'Cancelled' && (
-                              <button type="button" onClick={() => orderAction(o.id, 'cancel')} className="mr-2 font-medium text-rose-700 hover:underline">
+                          <td className="px-4 py-3 text-right text-xs whitespace-nowrap">
+                            {o.order_status === 'Pending' && o.payment_method === 'cod' && (
+                              <button
+                                type="button"
+                                onClick={() => orderAction(o, { order_status: 'Confirmed' })}
+                                className="mr-2 font-semibold text-emerald-700 hover:underline"
+                              >
+                                Confirm COD
+                              </button>
+                            )}
+                            {o.payment_method === 'cod' && !o.payment_verified && o.order_status !== 'Cancelled' && (
+                              <button
+                                type="button"
+                                onClick={() => orderAction(o, { markCodPaid: true })}
+                                className="mr-2 font-medium text-sky-700 hover:underline"
+                              >
+                                Mark Paid
+                              </button>
+                            )}
+                            {o.order_status !== 'Completed' && o.order_status !== 'Delivered' && o.order_status !== 'Cancelled' && (
+                              <button type="button" onClick={() => orderAction(o, { action: 'cancel' })} className="mr-2 font-medium text-rose-700 hover:underline">
                                 Cancel
                               </button>
                             )}
                             {(o.payment_status === 'Successful' ||
                               o.payment_status === 'Paid' ||
                               o.payment_status === 'Approved') && (
-                              <button type="button" onClick={() => orderAction(o.id, 'refund')} className="font-medium text-sky-700 hover:underline">
+                              <button type="button" onClick={() => orderAction(o, { action: 'refund' })} className="font-medium text-sky-700 hover:underline">
                                 Refund
                               </button>
                             )}
@@ -1573,7 +1928,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                               <input
                                 type="date"
                                 value={p.expected_collection_date}
-                                onChange={(e) => preOrderAction(p.id, { expected_collection_date: e.target.value })}
+                                onChange={(e) => preOrderAction(p, { expected_collection_date: e.target.value })}
                                 className="rounded border border-slate-200 px-2 py-1 text-xs"
                               />
                             </td>
@@ -1581,15 +1936,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                             <td className="px-4 py-3"><StatusText status={p.payment_verified ? 'Verified' : p.payment_status} /></td>
                             <td className="px-4 py-3"><StatusText status={p.pre_order_status} /></td>
                             <td className="px-4 py-3 text-right text-xs">
-                              {p.pre_order_status !== 'Completed' && p.pre_order_status !== 'Cancelled' && (
-                                <button type="button" onClick={() => preOrderAction(p.id, { action: 'cancel' })} className="mr-2 font-medium text-rose-700 hover:underline">
+                              {p.pre_order_status !== 'Completed' && p.pre_order_status !== 'Delivered' && p.pre_order_status !== 'Cancelled' && (
+                                <button type="button" onClick={() => preOrderAction(p, { action: 'cancel' })} className="mr-2 font-medium text-rose-700 hover:underline">
                                   Cancel
                                 </button>
                               )}
                               {(p.payment_status === 'Successful' ||
                                 p.payment_status === 'Paid' ||
                                 p.payment_status === 'Approved') && (
-                                <button type="button" onClick={() => preOrderAction(p.id, { action: 'refund' })} className="font-medium text-sky-700 hover:underline">
+                                <button type="button" onClick={() => preOrderAction(p, { action: 'refund' })} className="font-medium text-sky-700 hover:underline">
                                   Refund
                                 </button>
                               )}
@@ -1773,7 +2128,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
 
           {/* 9. PAYMENTS */}
           {tab === 'payments' && (
-            <div className="space-y-4">
+            <div className="space-y-6">
               <h1 className="font-display text-2xl font-bold text-slate-900">Payment Ledger</h1>
               <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                 <table className="w-full text-left text-sm">
@@ -1782,6 +2137,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                       <th className="px-4 py-3">Transaction ID</th>
                       <th className="px-4 py-3">Customer</th>
                       <th className="px-4 py-3">Ref</th>
+                      <th className="px-4 py-3">Method</th>
                       <th className="px-4 py-3">Type</th>
                       <th className="px-4 py-3 text-right">Amount</th>
                       <th className="px-4 py-3">Status</th>
@@ -1790,13 +2146,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {payments.length === 0 ? (
-                      <tr><td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">No payment transactions recorded yet.</td></tr>
+                      <tr><td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500">No payment records yet.</td></tr>
                     ) : (
                       payments.map((p) => (
                         <tr key={p.id}>
-                          <td className="px-4 py-3 font-mono text-xs">{p.transaction_id}</td>
+                          <td className="px-4 py-3 font-mono text-xs">{p.transaction_id || '—'}</td>
                           <td className="px-4 py-3 text-xs">{p.customer_name} ({p.customer_id})</td>
                           <td className="px-4 py-3 font-mono text-xs font-semibold">{p.order_id || p.pre_order_id || '—'}</td>
+                          <td className="px-4 py-3 text-xs text-slate-600">{p.payment_gateway}</td>
                           <td className="px-4 py-3 text-xs text-slate-600">
                             {p.payment_type === 'pre_order_full' ? 'Pre-Order (100% Full)' : 'Normal Order'}
                           </td>
@@ -1808,6 +2165,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-white">
+                <div className="border-b border-slate-200 px-5 py-3.5">
+                  <h2 className="font-display text-base font-semibold text-slate-900">Payment Transaction Audit Log</h2>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-100 bg-slate-50 text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5">Timestamp</th>
+                        <th className="px-4 py-2.5">Order Ref</th>
+                        <th className="px-4 py-2.5">Event</th>
+                        <th className="px-4 py-2.5">Transition</th>
+                        <th className="px-4 py-2.5">Note</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {paymentTransactions.length === 0 ? (
+                        <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-500">No transaction events logged yet.</td></tr>
+                      ) : (
+                        paymentTransactions.slice(0, 50).map((tx) => (
+                          <tr key={tx.id}>
+                            <td className="px-4 py-2 text-slate-500 tabular-nums">{formatDateTime(tx.timestamp)}</td>
+                            <td className="px-4 py-2 font-mono font-semibold">{tx.order_id}</td>
+                            <td className="px-4 py-2 text-slate-700">{tx.event_type}</td>
+                            <td className="px-4 py-2 text-slate-600">{tx.previous_status} → {tx.new_status}</td>
+                            <td className="px-4 py-2 text-slate-500">{tx.note}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}
@@ -1859,13 +2250,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-700">Shop UPI QR Code Image (PNG, JPG, or WEBP · max 2 MB)</label>
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">Shop UPI QR Code Image (JPG, JPEG, PNG, or WEBP · max 5 MB)</label>
                 <div className="flex flex-wrap items-center gap-5">
                   <div className="flex h-40 w-40 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-2">
                     {upiSettingsDraft.qr_image_url ? (
                       <img
                         src={upiSettingsDraft.qr_image_url}
                         alt="Shop UPI QR Code Preview"
+                        referrerPolicy="no-referrer"
                         className="h-full w-full object-contain"
                       />
                     ) : (
@@ -1875,30 +2267,61 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                       </div>
                     )}
                   </div>
-                  <div className="space-y-2">
-                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-emerald-700 bg-white px-4 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50">
+                  <div className="min-w-[200px] flex-1 space-y-2">
+                    <label
+                      className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border border-emerald-700 bg-white px-4 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 ${
+                        qrUploading ? 'pointer-events-none opacity-60' : ''
+                      }`}
+                    >
                       <Upload className="h-4 w-4" />
-                      <span>{upiSettingsDraft.qr_image_url ? 'Change QR Image' : 'Upload QR Image'}</span>
+                      <span>{qrUploading ? `Uploading QR (${qrUploadProgress}%)…` : upiSettingsDraft.qr_image_url ? 'Replace QR Image' : 'Upload QR Image'}</span>
                       <input
                         type="file"
                         accept="image/png,image/jpeg,image/webp"
+                        disabled={qrUploading || paymentSaving}
                         className="sr-only"
-                        onChange={(e) => handleQrFile(e.target.files?.[0])}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          handleQrFile(file);
+                        }}
                       />
                     </label>
-                    {upiSettingsDraft.qr_image_url && (
-                      <div>
+                    {qrUploading && (
+                      <div className="max-w-xs space-y-1">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                          <div
+                            className="h-full rounded-full bg-emerald-600 transition-all duration-150"
+                            style={{ width: `${qrUploadProgress}%` }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-500">Uploading securely to Cloudinary… {qrUploadProgress}%</p>
+                      </div>
+                    )}
+                    {qrUploadError && (
+                      <p className="max-w-xs rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+                        {qrUploadError}
+                      </p>
+                    )}
+                    {upiSettingsDraft.qr_image_url && !qrUploading && (
+                      <div className="flex flex-wrap items-center gap-3">
                         <button
                           type="button"
-                          onClick={() => setUpiSettingsDraft({ ...upiSettingsDraft, qr_image_url: '' })}
-                          className="text-xs font-medium text-rose-700 hover:underline"
+                          onClick={removeQrImage}
+                          disabled={paymentSaving}
+                          className="text-xs font-medium text-rose-700 hover:underline disabled:opacity-50"
                         >
                           Remove QR image
                         </button>
+                        {upiSettingsDraft.qr_public_id && (
+                          <span className="truncate font-mono text-[10px] text-slate-400">
+                            Stored in Cloudinary
+                          </span>
+                        )}
                       </div>
                     )}
                     <p className="max-w-xs text-[11px] text-slate-500">
-                      Customers will only see the payment QR after you upload your real QR image and save your UPI ID.
+                      Preview updates immediately. Click &quot;Save Payment Settings&quot; to publish the QR code and safely remove any previous image.
                     </p>
                   </div>
                 </div>
@@ -1922,8 +2345,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   : 'Razorpay is currently inactive because no API keys are configured. Manual UPI QR payment is active and requires no Razorpay credentials.'}
               </div>
 
-              <button type="submit" className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800">
-                Save Payment Settings
+              <button
+                type="submit"
+                disabled={paymentSaving || qrUploading}
+                className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {paymentSaving ? 'Saving…' : 'Save Payment Settings'}
               </button>
             </form>
           )}
@@ -2011,7 +2438,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                 {reportView === 'product' && reportData && (
                   <table className="w-full text-left text-sm">
                     <thead className="border-b border-slate-200 text-xs text-slate-600">
-                      <tr><th className="py-2">Vegetable</th><th className="py-2 text-right">Normal Qty</th><th className="py-2 text-right">Pre-Order Qty</th><th className="py-2 text-right">Revenue</th></tr>
+                      <tr>
+                        <th className="py-2">Vegetable</th>
+                        <th className="py-2 text-right">Normal Qty</th>
+                        <th className="py-2 text-right">Pre-Order Qty</th>
+                        <th className="py-2 text-right">Revenue</th>
+                        <th className="py-2 text-right">Cost</th>
+                        <th className="py-2 text-right">Est. Profit</th>
+                      </tr>
                     </thead>
                     <tbody>
                       {reportData.product_sales.map((r) => (
@@ -2020,6 +2454,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                           <td className="py-2 text-right font-mono tabular-nums">{r.normal_qty} {r.unit}</td>
                           <td className="py-2 text-right font-mono tabular-nums">{r.preorder_qty} {r.unit}</td>
                           <td className="py-2 text-right font-mono tabular-nums">{formatINR(r.revenue)}</td>
+                          <td className="py-2 text-right font-mono text-slate-500 tabular-nums">{formatINR(r.cost)}</td>
+                          <td className="py-2 text-right font-mono font-semibold text-emerald-700 tabular-nums">{formatINR(r.profit)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -2036,44 +2472,104 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
 
           {/* 11. SETTINGS */}
           {tab === 'settings' && (
-            <form onSubmit={saveSettings} className="max-w-2xl space-y-5 rounded-xl border border-slate-200 bg-white p-6">
-              <h1 className="font-display text-2xl font-bold text-slate-900">Store Settings</h1>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Store Name</label>
-                  <input value={settingsDraft.store_name || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, store_name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            <div className="max-w-2xl space-y-6">
+              <form onSubmit={saveSettings} className="space-y-5 rounded-xl border border-slate-200 bg-white p-6">
+                <h1 className="font-display text-2xl font-bold text-slate-900">Store Settings</h1>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Store Name</label>
+                    <input value={settingsDraft.store_name || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, store_name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Low-Stock Threshold</label>
+                    <input type="number" min={1} value={settingsDraft.low_stock_threshold ?? 15} onChange={(e) => setSettingsDraft({ ...settingsDraft, low_stock_threshold: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Contact Phone</label>
+                    <input value={settingsDraft.contact_phone || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, contact_phone: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Contact Email</label>
+                    <input value={settingsDraft.contact_email || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, contact_email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Delivery Charge (₹)</label>
+                    <input type="number" min={0} step="1" value={settingsDraft.delivery_charge ?? 0} onChange={(e) => setSettingsDraft({ ...settingsDraft, delivery_charge: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Free Delivery Above (₹, 0 = off)</label>
+                    <input type="number" min={0} step="1" value={settingsDraft.free_delivery_threshold ?? 0} onChange={(e) => setSettingsDraft({ ...settingsDraft, free_delivery_threshold: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums" />
+                  </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Low-Stock Threshold</label>
-                  <input type="number" min={1} value={settingsDraft.low_stock_threshold ?? 15} onChange={(e) => setSettingsDraft({ ...settingsDraft, low_stock_threshold: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums" />
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Store Address</label>
+                  <input value={settingsDraft.store_address || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, store_address: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Contact Phone</label>
-                  <input value={settingsDraft.contact_phone || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, contact_phone: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Pickup Hours</label>
+                  <input value={settingsDraft.pickup_hours || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, pickup_hours: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                 </div>
+                <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">Enable Cash on Delivery (COD)</p>
+                    <p className="text-xs text-slate-500">Allow customers to pay in cash on delivery for regular orders.</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settingsDraft.cod_enabled !== false}
+                    onChange={(e) => setSettingsDraft({ ...settingsDraft, cod_enabled: e.target.checked })}
+                    className="h-4 w-4 rounded border-slate-300 text-emerald-700"
+                  />
+                </label>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+                  <strong className="text-slate-900">Active Payment Method:</strong>{' '}
+                  {settings?.razorpay_configured
+                    ? 'Razorpay keys configured via server environment.'
+                    : 'Manual UPI QR Code Payment is active (configured in Payment Settings). Razorpay remains optional and ready for future API keys.'}
+                </div>
+                <button type="submit" className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800">
+                  Save Settings
+                </button>
+              </form>
+
+              <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Contact Email</label>
-                  <input value={settingsDraft.contact_email || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, contact_email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <h2 className="font-display text-lg font-semibold text-slate-900">Data Migration &amp; Backup</h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Import an existing <code className="rounded bg-slate-100 px-1 py-0.5 font-mono">data/store.json</code> export into Cloud Firestore (populates categories, products, admin-only purchase costs, price-free shopkeeper mirrors, and product variants #101+), or export a JSON snapshot of live Firestore data.
+                  </p>
                 </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-emerald-700 bg-white px-4 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50">
+                    <Upload className="h-4 w-4" />
+                    <span>{migrationBusy ? 'Importing…' : 'Import Legacy store.json'}</span>
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      disabled={migrationBusy}
+                      className="sr-only"
+                      onChange={(e) => {
+                        handleLegacyImport(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={exportSnapshotJson}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  >
+                    <Download className="h-4 w-4" />
+                    Export Firestore Backup
+                  </button>
+                </div>
+                {migrationResult && (
+                  <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                    {migrationResult}
+                  </p>
+                )}
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Store Address</label>
-                <input value={settingsDraft.store_address || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, store_address: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Pickup Hours</label>
-                <input value={settingsDraft.pickup_hours || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, pickup_hours: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
-                <strong className="text-slate-900">Active Payment Method:</strong>{' '}
-                {settings?.razorpay_configured
-                  ? 'Razorpay keys configured via server environment.'
-                  : 'Manual UPI QR Code Payment is active (configured in Payment Settings). Razorpay remains optional and ready for future API keys.'}
-              </div>
-              <button type="submit" className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800">
-                Save Settings
-              </button>
-            </form>
+            </div>
           )}
         </main>
       </div>
@@ -2084,7 +2580,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
           <form onSubmit={saveProduct} className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="font-display text-xl font-bold">{editingProduct.id ? 'Edit Vegetable' : 'Add Vegetable'}</h2>
-              <button type="button" onClick={() => setEditingProduct(null)}><X className="h-5 w-5 text-slate-500" /></button>
+              <button type="button" onClick={closeProductEditor} disabled={productSaving}><X className="h-5 w-5 text-slate-500" /></button>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">
@@ -2104,8 +2600,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Price (₹)</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Selling Price (₹)</label>
                 <input required type="number" min={1} step="0.5" value={editingProduct.price ?? ''} onChange={(e) => setEditingProduct({ ...editingProduct, price: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Purchase Cost (₹ · Admin Only)</label>
+                <input type="number" min={0} step="0.5" value={editingProduct.purchase_cost ?? 0} onChange={(e) => setEditingProduct({ ...editingProduct, purchase_cost: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm" />
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700">Available Stock</label>
@@ -2116,8 +2616,85 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                 <textarea rows={2} value={editingProduct.description || ''} onChange={(e) => setEditingProduct({ ...editingProduct, description: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
               </div>
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-700">Upload Image (or leave blank for illustrated card)</label>
-                <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => handleImageFile(e.target.files?.[0])} className="w-full text-xs" />
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                  Product Image (JPG, JPEG, PNG, or WEBP · max 5 MB)
+                </label>
+                <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div className="h-24 w-24 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                    <VegetableVisual
+                      src={editingProduct.image_url}
+                      name={editingProduct.product_name || 'Product'}
+                      className="h-full w-full"
+                    />
+                  </div>
+                  <div className="min-w-[180px] flex-1 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-700 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 ${
+                          imageUploading || productSaving ? 'pointer-events-none opacity-60' : ''
+                        }`}
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>
+                          {imageUploading
+                            ? `Uploading (${productUploadProgress}%)…`
+                            : editingProduct.image_url
+                            ? 'Replace Image'
+                            : 'Upload Image'}
+                        </span>
+                        <input
+                          type="file"
+                          disabled={imageUploading || productSaving}
+                          accept="image/png,image/jpeg,image/webp"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            handleImageFile(file);
+                          }}
+                        />
+                      </label>
+                      {editingProduct.image_url && !imageUploading && (
+                        <button
+                          type="button"
+                          onClick={removeProductImage}
+                          disabled={productSaving}
+                          className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                    {imageUploading && (
+                      <div className="space-y-1">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                          <div
+                            className="h-full rounded-full bg-emerald-600 transition-all duration-150"
+                            style={{ width: `${productUploadProgress}%` }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-500">Uploading securely to Cloudinary… {productUploadProgress}%</p>
+                      </div>
+                    )}
+                    {productUploadError && (
+                      <p className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+                        {productUploadError}
+                      </p>
+                    )}
+                    {editingProduct.image_url && !imageUploading && (
+                      <p className="text-[11px] text-emerald-700">
+                        {editingProduct.image_public_id
+                          ? 'Cloudinary image ready. Save to apply changes.'
+                          : 'Current product image linked.'}
+                      </p>
+                    )}
+                    {!editingProduct.image_url && !imageUploading && (
+                      <p className="text-[11px] text-slate-500">
+                        Leave blank to show the illustrated vegetable card.
+                      </p>
+                    )}
+                  </div>
+                </div>
               </div>
               <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
                 <input type="checkbox" checked={Boolean(editingProduct.pre_order_enabled)} onChange={(e) => setEditingProduct({ ...editingProduct, pre_order_enabled: e.target.checked })} className="rounded" />
@@ -2129,8 +2706,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
               </label>
             </div>
             <div className="mt-6 flex justify-end gap-2">
-              <button type="button" onClick={() => setEditingProduct(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium">Cancel</button>
-              <button type="submit" className="rounded-lg bg-emerald-700 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-800">Save Vegetable</button>
+              <button type="button" onClick={closeProductEditor} disabled={productSaving} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium disabled:opacity-50">Cancel</button>
+              <button type="submit" disabled={productSaving || imageUploading} className="rounded-lg bg-emerald-700 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">
+                {productSaving ? 'Saving…' : 'Save Vegetable'}
+              </button>
             </div>
           </form>
         </div>
@@ -2517,9 +3096,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-                <span>Optional image:</span>
+                <span>{variantImgUploading ? 'Uploading image…' : 'Optional image:'}</span>
                 <input
                   type="file"
+                  disabled={variantImgUploading}
                   accept="image/png,image/jpeg,image/webp"
                   onChange={(e) => handleVariantImage(e.target.files?.[0], 'new')}
                   className="text-xs"

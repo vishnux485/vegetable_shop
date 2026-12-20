@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Download, FileText, Loader2, ShieldCheck, X } from 'lucide-react';
-import { buildApiUrl, getAuthToken } from '../lib/api';
+import { extractFriendlyError } from '../lib/firebase';
+import { fetchVerificationProofDownloadUrl } from '../lib/firestoreService';
 
 interface PaymentProofViewerModalProps {
   submissionId: string;
@@ -15,53 +16,34 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
   utrNumber,
   onClose,
 }) => {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [proofUrl, setProofUrl] = useState<string | null>(null);
   const [mimeType, setMimeType] = useState<string>('');
+  const [fileName, setFileName] = useState<string>(`payment-proof-${submissionId}`);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    let objectUrl: string | null = null;
-
     const loadProof = async () => {
       setLoading(true);
       setError(null);
       try {
-        const token = getAuthToken();
-        const res = await fetch(buildApiUrl(`/api/payment-proofs/${encodeURIComponent(submissionId)}`), {
-          credentials: 'include',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        if (!res.ok) {
-          let message = `Unable to load payment proof (${res.status})`;
-          try {
-            const errBody = (await res.json()) as { error?: string };
-            if (errBody?.error) message = errBody.error;
-          } catch {
-            // ignore non-JSON error bodies
-          }
-          throw new Error(message);
-        }
-        const blob = await res.blob();
+        const result = await fetchVerificationProofDownloadUrl(submissionId);
         if (!active) return;
-        objectUrl = URL.createObjectURL(blob);
-        setMimeType(blob.type || res.headers.get('content-type') || '');
-        setBlobUrl(objectUrl);
+        setProofUrl(result.url);
+        setMimeType(result.mimeType);
+        setFileName(result.fileName);
       } catch (err) {
         if (active) {
-          setError(err instanceof Error ? err.message : 'Unable to load payment proof.');
+          setError(extractFriendlyError(err, 'Unable to load payment proof.'));
         }
       } finally {
         if (active) setLoading(false);
       }
     };
-
     loadProof();
-
     return () => {
       active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [submissionId]);
 
@@ -84,10 +66,12 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
             )}
           </div>
           <div className="flex items-center gap-2">
-            {blobUrl && (
+            {proofUrl && (
               <a
-                href={blobUrl}
-                download={`payment-proof-${submissionId}${isPdf ? '.pdf' : ''}`}
+                href={proofUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                download={fileName}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 <Download className="h-3.5 w-3.5" />
@@ -116,11 +100,11 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
             </div>
-          ) : blobUrl ? (
+          ) : proofUrl ? (
             isPdf ? (
               <div className="flex h-[65vh] w-full flex-col gap-3">
                 <iframe
-                  src={blobUrl}
+                  src={proofUrl}
                   title="Payment Proof PDF"
                   className="h-full w-full rounded-lg border border-slate-200 bg-white"
                 />
@@ -131,8 +115,9 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
               </div>
             ) : (
               <img
-                src={blobUrl}
+                src={proofUrl}
                 alt={title}
+                referrerPolicy="no-referrer"
                 className="max-h-[70vh] w-auto rounded-lg border border-slate-200 bg-white object-contain shadow-sm"
               />
             )

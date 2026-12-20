@@ -1,0 +1,418 @@
+{
+  "entities": {
+    "AdminRegistry": {
+      "title": "AdminRegistry",
+      "description": "Trusted registry granting administrator privileges by document existence.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "phoneNumber": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "accountStatus": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "ShopkeeperRegistry": {
+      "title": "ShopkeeperRegistry",
+      "description": "Trusted registry granting shopkeeper operational privileges by document existence.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopkeeperId": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "mobileNumber": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "ordersProcessed": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "shopkeeperId", "fullName", "email", "status", "ordersProcessed", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "PII-isolated user profile document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "mobileNumber": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["customer", "shopkeeper", "admin"] },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "customerId": { "type": "string", "maxLength": 32 },
+        "shopkeeperId": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "email", "mobileNumber", "role", "status", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Vegetable product category.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryName": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "categoryName", "description", "status", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Customer- and admin-facing product document containing selling prices but NO purchase costs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productCode": { "type": "string", "maxLength": 32 },
+        "productName": { "type": "string", "maxLength": 140 },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "imageUrl": { "type": "string", "maxLength": 2048 },
+        "imagePublicId": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "price": { "type": "number" },
+        "unit": { "type": "string", "enum": ["KG", "Gram", "Piece", "Bunch", "Packet"] },
+        "stockQuantity": { "type": "integer" },
+        "availability": { "type": "string", "enum": ["available", "out_of_stock", "disabled"] },
+        "featured": { "type": "boolean" },
+        "seasonal": { "type": "boolean" },
+        "offerLabel": { "type": "string", "maxLength": 80 },
+        "preOrderEnabled": { "type": "boolean" },
+        "preOrderPrice": { "type": "number" },
+        "preOrderExpectedDate": { "type": "string", "maxLength": 32 },
+        "preOrderMinQty": { "type": "integer" },
+        "preOrderMaxQty": { "type": "integer" },
+        "preOrderWindowStart": { "type": "string", "maxLength": 32 },
+        "preOrderWindowEnd": { "type": "string", "maxLength": 32 },
+        "preOrderBookedQty": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productCode", "productName", "categoryId", "price", "unit", "stockQuantity", "availability", "createdAt", "updatedAt"]
+    },
+    "ProductCost": {
+      "title": "ProductCost",
+      "description": "Strictly admin-only purchase cost and profit margin metadata.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "purchaseCost": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "purchaseCost", "updatedAt"]
+    },
+    "ProductVariant": {
+      "title": "ProductVariant",
+      "description": "Customer- and admin-facing permanent product pack-size variant with unique sequential code.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "variantCode": { "type": "integer" },
+        "productId": { "type": "string", "maxLength": 128 },
+        "packSize": { "type": "string", "maxLength": 60 },
+        "unit": { "type": "string", "enum": ["KG", "Gram", "Piece", "Bunch", "Packet"] },
+        "price": { "type": "number" },
+        "preOrderPrice": { "type": "number" },
+        "stockQuantity": { "type": "integer" },
+        "availability": { "type": "string", "enum": ["available", "out_of_stock", "disabled"] },
+        "imageUrl": { "type": "string", "maxLength": 2048 },
+        "imagePublicId": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "variantCode", "productId", "packSize", "unit", "price", "stockQuantity", "availability", "createdAt", "updatedAt"]
+    },
+    "ShopkeeperProduct": {
+      "title": "ShopkeeperProduct",
+      "description": "Strictly price-free product catalog mirror visible to shopkeepers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productCode": { "type": "string", "maxLength": 32 },
+        "productName": { "type": "string", "maxLength": 140 },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "imageUrl": { "type": "string", "maxLength": 2048 },
+        "unit": { "type": "string", "enum": ["KG", "Gram", "Piece", "Bunch", "Packet"] },
+        "stockQuantity": { "type": "integer" },
+        "availability": { "type": "string", "enum": ["available", "out_of_stock", "disabled"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productCode", "productName", "categoryId", "unit", "stockQuantity", "availability", "updatedAt"]
+    },
+    "ShopkeeperVariant": {
+      "title": "ShopkeeperVariant",
+      "description": "Strictly price-free variant catalog mirror visible to shopkeepers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "variantCode": { "type": "integer" },
+        "productId": { "type": "string", "maxLength": 128 },
+        "packSize": { "type": "string", "maxLength": 60 },
+        "unit": { "type": "string", "enum": ["KG", "Gram", "Piece", "Bunch", "Packet"] },
+        "stockQuantity": { "type": "integer" },
+        "availability": { "type": "string", "enum": ["available", "out_of_stock", "disabled"] },
+        "imageUrl": { "type": "string", "maxLength": 2048 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "variantCode", "productId", "packSize", "unit", "stockQuantity", "availability", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order containing financial snapshots. Visible only to owning customer and admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 40 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 32 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerMobile": { "type": "string", "maxLength": 32 },
+        "customerEmail": { "type": "string", "maxLength": 200 },
+        "deliveryAddress": { "type": "string", "maxLength": 500 },
+        "deliveryInstructions": { "type": "string", "maxLength": 500 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "deliveryCharge": { "type": "number" },
+        "discount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["manual_upi", "cod", "razorpay"] },
+        "paymentStatus": { "type": "string" },
+        "paymentVerified": { "type": "boolean" },
+        "orderStatus": { "type": "string" },
+        "utrNumber": { "type": "string", "maxLength": 64 },
+        "paymentProofId": { "type": "string", "maxLength": 128 },
+        "paymentRejectionReason": { "type": "string", "maxLength": 500 },
+        "razorpayOrderId": { "type": "string", "maxLength": 128 },
+        "razorpayPaymentId": { "type": "string", "maxLength": 128 },
+        "approvedByAdminId": { "type": "string", "maxLength": 128 },
+        "processedByShopkeeperId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "customerUid", "customerId", "customerName", "items", "totalAmount", "paymentMethod", "paymentStatus", "paymentVerified", "orderStatus", "createdAt", "updatedAt"]
+    },
+    "ShopkeeperOrder": {
+      "title": "ShopkeeperOrder",
+      "description": "Strictly price-free order fulfillment mirror created by admin after order confirmation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 32 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerMobile": { "type": "string", "maxLength": 32 },
+        "deliveryInstructions": { "type": "string", "maxLength": 500 },
+        "items": { "type": "array" },
+        "orderStatus": { "type": "string" },
+        "processedByShopkeeperId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "customerId", "customerName", "items", "orderStatus", "createdAt", "updatedAt"]
+    },
+    "PreOrder": {
+      "title": "PreOrder",
+      "description": "Customer advance full-payment pre-order. Visible only to owning customer and admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "preOrderId": { "type": "string", "maxLength": 40 },
+        "requestRef": { "type": "string", "maxLength": 64 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 32 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "variantCode": { "type": "integer" },
+        "productName": { "type": "string", "maxLength": 140 },
+        "quantity": { "type": "integer" },
+        "unitPrice": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paymentStatus": { "type": "string" },
+        "paymentVerified": { "type": "boolean" },
+        "preOrderStatus": { "type": "string" },
+        "expectedCollectionDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "customerUid", "customerId", "productId", "productName", "quantity", "unitPrice", "totalAmount", "paymentStatus", "paymentVerified", "preOrderStatus", "createdAt", "updatedAt"]
+    },
+    "ShopkeeperPreOrder": {
+      "title": "ShopkeeperPreOrder",
+      "description": "Strictly price-free verified pre-order fulfillment mirror for shopkeepers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "preOrderId": { "type": "string", "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 32 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerMobile": { "type": "string", "maxLength": 32 },
+        "variantCode": { "type": "integer" },
+        "productName": { "type": "string", "maxLength": 140 },
+        "packSize": { "type": "string", "maxLength": 60 },
+        "unit": { "type": "string", "enum": ["KG", "Gram", "Piece", "Bunch", "Packet"] },
+        "quantity": { "type": "integer" },
+        "productImage": { "type": "string", "maxLength": 2048 },
+        "expectedCollectionDate": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "preOrderStatus": { "type": "string" },
+        "processedByShopkeeperId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "preOrderId", "customerId", "customerName", "productName", "unit", "quantity", "expectedCollectionDate", "preOrderStatus", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Financial payment record. Visible only to owning customer and admin. Shopkeepers denied.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 64 },
+        "preOrderId": { "type": "string", "maxLength": 64 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 32 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "paymentMethod": { "type": "string", "enum": ["manual_upi", "cod", "razorpay"] },
+        "transactionId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "paymentType": { "type": "string", "enum": ["normal_order", "pre_order_full"] },
+        "status": { "type": "string" },
+        "verified": { "type": "boolean" },
+        "gatewayReference": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "customerUid", "customerId", "paymentMethod", "amount", "currency", "status", "verified", "createdAt", "updatedAt"]
+    },
+    "PaymentTransaction": {
+      "title": "PaymentTransaction",
+      "description": "Immutable admin-only payment status audit log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 64 },
+        "previousStatus": { "type": "string", "maxLength": 64 },
+        "newStatus": { "type": "string", "maxLength": 64 },
+        "gatewayEventId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["admin", "shopkeeper", "customer"] },
+        "note": { "type": "string", "maxLength": 500 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "paymentId", "orderId", "eventType", "previousStatus", "newStatus", "actorUid", "timestamp"]
+    },
+    "PaymentVerification": {
+      "title": "PaymentVerification",
+      "description": "Manual UPI payment proof submission. Visible only to owning customer and admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "orderType": { "type": "string", "enum": ["normal_order", "pre_order_full"] },
+        "orderInternalId": { "type": "string", "maxLength": 128 },
+        "orderRef": { "type": "string", "maxLength": 64 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 32 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "utrNumber": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["Verification Pending", "Approved", "Rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderType", "orderInternalId", "orderRef", "customerUid", "amount", "utrNumber", "status", "createdAt", "updatedAt"]
+    },
+    "InventoryLog": {
+      "title": "InventoryLog",
+      "description": "Audit log of stock adjustments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 140 },
+        "changeType": { "type": "string", "maxLength": 40 },
+        "quantityChanged": { "type": "integer" },
+        "previousQuantity": { "type": "integer" },
+        "newQuantity": { "type": "integer" },
+        "referenceId": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 500 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productId", "productName", "changeType", "quantityChanged", "previousQuantity", "newQuantity", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Role- and user-scoped operational notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "recipientRole": { "type": "string", "enum": ["admin", "shopkeeper", "customer"] },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "message": { "type": "string", "maxLength": 600 },
+        "type": { "type": "string", "enum": ["order", "preorder", "payment", "stock", "system"] },
+        "referenceId": { "type": "string", "maxLength": 64 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientRole", "title", "message", "type", "read", "createdAt"]
+    },
+    "Setting": {
+      "title": "Setting",
+      "description": "Public storefront and payment configuration settings (admin-only write).",
+      "type": "object",
+      "properties": {
+        "qrImageUrl": { "type": "string", "maxLength": 2048 },
+        "qrPublicId": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "Counter": {
+      "title": "Counter",
+      "description": "Monotonic ID sequence counters for ORD, PRE, PRD, USR, SHP, and Variant IDs.",
+      "type": "object",
+      "properties": {
+        "customer": { "type": "integer" },
+        "shopkeeper": { "type": "integer" },
+        "order": { "type": "integer" },
+        "preOrder": { "type": "integer" },
+        "product": { "type": "integer" },
+        "variant": { "type": "integer" },
+        "category": { "type": "integer" }
+      }
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRegistry" }, "description": "Trusted administrator UIDs." },
+    "/shopkeepers/{uid}": { "schema": { "$ref": "#/entities/ShopkeeperRegistry" }, "description": "Trusted shopkeeper UIDs and operational profiles." },
+    "/users/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User profiles (PII-isolated)." },
+    "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Product categories." },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Admin and customer product catalog (shopkeepers denied)." },
+    "/productCosts/{productId}": { "schema": { "$ref": "#/entities/ProductCost" }, "description": "Admin-only purchase costs and margin inputs." },
+    "/productVariants/{variantId}": { "schema": { "$ref": "#/entities/ProductVariant" }, "description": "Permanent sequential product pack-size variants (shopkeepers denied)." },
+    "/shopkeeperProducts/{productId}": { "schema": { "$ref": "#/entities/ShopkeeperProduct" }, "description": "Strictly price-free product mirror for shopkeepers." },
+    "/shopkeeperVariants/{variantId}": { "schema": { "$ref": "#/entities/ShopkeeperVariant" }, "description": "Strictly price-free variant mirror for shopkeepers." },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Full customer orders with price snapshots (shopkeepers denied)." },
+    "/shopkeeperOrders/{orderId}": { "schema": { "$ref": "#/entities/ShopkeeperOrder" }, "description": "Strictly price-free confirmed order mirror for shopkeepers." },
+    "/preOrders/{preOrderId}": { "schema": { "$ref": "#/entities/PreOrder" }, "description": "Full pre-orders with payment amounts (shopkeepers denied)." },
+    "/shopkeeperPreOrders/{preOrderId}": { "schema": { "$ref": "#/entities/ShopkeeperPreOrder" }, "description": "Strictly price-free verified pre-order mirror for shopkeepers." },
+    "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Payment records (admin and owning customer only)." },
+    "/paymentTransactions/{txId}": { "schema": { "$ref": "#/entities/PaymentTransaction" }, "description": "Immutable payment audit trail (admin only)." },
+    "/paymentVerifications/{submissionId}": { "schema": { "$ref": "#/entities/PaymentVerification" }, "description": "Manual UPI proof submissions (admin and owning customer only)." },
+    "/inventoryLogs/{logId}": { "schema": { "$ref": "#/entities/InventoryLog" }, "description": "Stock movement audit logs." },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Role- and user-scoped notifications." },
+    "/settings/{settingId}": { "schema": { "$ref": "#/entities/Setting" }, "description": "Store and manual UPI display settings." },
+    "/counters/{counterId}": { "schema": { "$ref": "#/entities/Counter" }, "description": "Monotonic sequential ID counters." }
+  }
+}

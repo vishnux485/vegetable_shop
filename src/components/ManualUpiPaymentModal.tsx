@@ -10,7 +10,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { apiRequest, formatINR } from '../lib/api';
+import { formatINR } from '../lib/api';
+import { extractFriendlyError } from '../lib/firebase';
+import { submitManualUpiProof } from '../lib/firestoreService';
+import type { AuthSessionUser } from '../types';
 
 export interface ManualUpiSessionPayload {
   kind: 'normal' | 'preorder';
@@ -32,6 +35,7 @@ export interface ManualUpiSessionPayload {
 
 interface ManualUpiPaymentModalProps {
   session: ManualUpiSessionPayload;
+  user: AuthSessionUser;
   onSubmitted: (result: { message: string; order_ref: string; status: string }) => void;
   onClose: () => void;
 }
@@ -41,14 +45,13 @@ const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
   session,
+  user,
   onSubmitted,
   onClose,
 }) => {
   const [utr, setUtr] = useState('');
-  const [fileName, setFileName] = useState('');
-  const [fileMime, setFileMime] = useState('');
-  const [fileSize, setFileSize] = useState(0);
-  const [fileDataUrl, setFileDataUrl] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState('');
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,17 +86,16 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
       setError('Screenshot or PDF must be 5 MB or smaller.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setFileDataUrl(reader.result);
-        setFileName(file.name);
-        setFileMime(file.type.toLowerCase());
-        setFileSize(file.size);
-      }
-    };
-    reader.onerror = () => setError('Could not read the selected file. Please try again.');
-    reader.readAsDataURL(file);
+    setSelectedFile(file);
+    if (file.type.toLowerCase() === 'application/pdf') {
+      setPreviewUrl('');
+    } else {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') setPreviewUrl(reader.result);
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -104,41 +106,40 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
       setError('Enter a valid UPI Transaction Reference / UTR number (6–32 letters or digits).');
       return;
     }
-    if (!fileDataUrl) {
+    if (!selectedFile) {
       setError('Please upload your payment confirmation screenshot or PDF receipt.');
       return;
     }
     setBusy(true);
     try {
-      const res = await apiRequest<{ message: string; order_ref: string; status: string }>(
-        '/api/manual-upi/submit-proof',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            order_type: isPreOrder ? 'pre_order_full' : 'normal_order',
-            order_internal_id: session.internalId,
-            utr_number: cleanedUtr,
-            amount: session.amount,
-            proof_file_name: fileName,
-            proof_mime_type: fileMime,
-            proof_data_url: fileDataUrl,
-          }),
-        }
-      );
+      const res = await submitManualUpiProof({
+        user,
+        orderType: isPreOrder ? 'pre_order_full' : 'normal_order',
+        orderInternalId: session.internalId,
+        orderRef: session.orderRef,
+        amount: session.amount,
+        utrNumber: cleanedUtr,
+        itemsSummary: session.itemLabel,
+        expectedCollectionDate: session.expectedCollectionDate,
+        file: selectedFile,
+      });
       setSubmittedMessage(res.message);
       onSubmitted(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to submit payment proof.');
+      setError(extractFriendlyError(err, 'Unable to submit payment proof.'));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[2px]">
-      <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        {/* Header */}
-        <div className="flex items-start justify-between border-b border-emerald-800 bg-emerald-900 px-6 py-5 text-white">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden overscroll-contain bg-slate-950/55 p-3 backdrop-blur-[2px] sm:p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex shrink-0 items-start justify-between border-b border-emerald-800 bg-emerald-900 px-5 py-4 text-white sm:px-6 sm:py-5">
           <div>
             <div className="flex items-center gap-2 text-xs text-emerald-200">
               <QrCode className="h-3.5 w-3.5" />
@@ -163,7 +164,7 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
         </div>
 
         {submittedMessage ? (
-          <div className="space-y-5 p-8 text-center">
+          <div className="modal-scroll-area flex-1 space-y-5 p-6 text-center sm:p-8">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
               <CheckCircle2 className="h-7 w-7" />
             </div>
@@ -185,8 +186,7 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-5 p-6">
-            {/* Rejection notice if resubmitting */}
+          <form onSubmit={handleSubmit} className="modal-scroll-area flex-1 space-y-5 p-5 sm:p-6">
             {session.isResubmit && session.rejectionReason && (
               <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
                 <p className="font-semibold">Previous payment proof was rejected</p>
@@ -194,7 +194,6 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
               </div>
             )}
 
-            {/* Order Summary & Exact Amount */}
             <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
                 <p className="text-xs text-slate-500">
@@ -217,20 +216,18 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
               </div>
             </div>
 
-            {/* Pre-Order strict rule */}
             {isPreOrder && (
               <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-900">
                 <div className="flex items-center gap-1.5 font-semibold">
-                  <ShieldCheck className="h-4 w-4 text-emerald-700 shrink-0" />
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" />
                   <span>100% Full Payment Only — No Partial Payment / No Pay on Delivery</span>
                 </div>
                 <p className="mt-1 text-emerald-800">
-                  Your pre-order will be sent to the shopkeeper for preparation only after the administrator manually verifies the full payment in the shop&apos;s UPI account.
+                  Your pre-order will be sent to the shopkeeper for preparation only after the administrator verifies the full payment in the shop&apos;s UPI account.
                 </p>
               </div>
             )}
 
-            {/* Dynamic Shop UPI QR & Details */}
             {!session.upiSettings.enabled ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-center text-sm text-amber-900">
                 Manual UPI payments are currently paused by the store administrator. Please check back shortly.
@@ -289,7 +286,6 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
               </div>
             )}
 
-            {/* Proof Upload Fields */}
             {upiConfigured && (
               <>
                 <div>
@@ -305,7 +301,7 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
                     className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 font-mono text-sm text-slate-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                   />
                   <p className="mt-1 text-[11px] text-slate-500">
-                    Find the 12-digit UTR / Ref ID in your UPI app payment receipt. Duplicate UTRs are blocked.
+                    Find the 12-digit UTR / Ref ID in your UPI app payment receipt.
                   </p>
                 </div>
 
@@ -314,21 +310,21 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
                     Payment Confirmation Screenshot (JPG, PNG, or PDF · max 5 MB)
                   </label>
                   <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-center transition-colors hover:border-emerald-600 hover:bg-emerald-50/40">
-                    {fileDataUrl ? (
-                      fileMime === 'application/pdf' ? (
+                    {selectedFile ? (
+                      selectedFile.type.toLowerCase() === 'application/pdf' ? (
                         <div className="flex items-center gap-2 text-xs font-medium text-emerald-800">
                           <FileText className="h-5 w-5" />
-                          <span>{fileName} ({Math.round(fileSize / 1024)} KB)</span>
+                          <span>{selectedFile.name} ({Math.round(selectedFile.size / 1024)} KB)</span>
                         </div>
                       ) : (
                         <div className="space-y-2">
                           <img
-                            src={fileDataUrl}
+                            src={previewUrl}
                             alt="Uploaded payment confirmation preview"
                             className="mx-auto max-h-32 rounded-lg border border-slate-200 object-contain"
                           />
                           <p className="text-xs font-medium text-emerald-800">
-                            {fileName} · Click to replace
+                            {selectedFile.name} · Click to replace
                           </p>
                         </div>
                       )
@@ -339,7 +335,7 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
                           Click to upload payment screenshot or PDF
                         </span>
                         <span className="mt-0.5 text-[11px] text-slate-500">
-                          Stored privately and visible only to you and the admin
+                          Stored privately in Firebase Storage (owner &amp; admin only)
                         </span>
                       </>
                     )}
@@ -367,7 +363,7 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
                 disabled={busy || !upiConfigured}
                 className="w-full rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {busy ? 'Submitting payment proof…' : 'Submit Payment Proof'}
+                {busy ? 'Uploading proof to Firebase…' : 'Submit Payment Proof'}
               </button>
               <button
                 type="button"

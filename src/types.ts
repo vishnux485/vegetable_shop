@@ -7,6 +7,7 @@ export interface Profile {
   full_name: string;
   email: string;
   mobile_number: string;
+  address?: string;
   role: UserRole;
   status: AccountStatus;
   created_at: string;
@@ -19,6 +20,7 @@ export interface CustomerRecord {
   full_name: string;
   mobile_number: string;
   email: string;
+  address?: string;
   status: AccountStatus;
   created_at: string;
 }
@@ -54,6 +56,7 @@ export interface ProductVariant {
   stock_quantity: number;
   availability: 'available' | 'out_of_stock' | 'disabled';
   image_url?: string;
+  image_public_id?: string;
   created_at: string;
   updated_at: string;
 }
@@ -64,8 +67,10 @@ export interface Product {
   product_name: string;
   category_id: string;
   image_url: string;
+  image_public_id?: string;
   description: string;
   price: number;
+  purchase_cost?: number; // Stored ONLY in admin-only /productCosts/{productId}, never exposed to customers or shopkeepers
   unit: SellingUnit;
   stock_quantity: number;
   availability: 'available' | 'out_of_stock' | 'disabled';
@@ -81,26 +86,64 @@ export interface Product {
   pre_order_window_start: string;
   pre_order_window_end: string;
   pre_order_booked_qty: number;
-  // Populated by API responses from persistent product_variants records
+  // Populated from persistent productVariants records
   variants?: ProductVariant[];
   created_at: string;
   updated_at: string;
 }
 
+/**
+ * STRICTLY PRICE-FREE shopkeeper-facing product projection.
+ * Backed by the separate Firestore collection /shopkeeperProducts.
+ * Must NEVER contain price, purchase_cost, margin, offer, or financial fields.
+ */
+export interface ShopkeeperProduct {
+  id: string;
+  product_code: string;
+  product_name: string;
+  category_id: string;
+  description: string;
+  image_url: string;
+  unit: SellingUnit;
+  stock_quantity: number;
+  availability: 'available' | 'out_of_stock' | 'disabled';
+  updated_at: string;
+  variants?: ShopkeeperVariant[];
+}
+
+export interface ShopkeeperVariant {
+  id: string;
+  variant_code: number;
+  product_id: string;
+  pack_size: string;
+  unit: SellingUnit;
+  stock_quantity: number;
+  availability: 'available' | 'out_of_stock' | 'disabled';
+  image_url?: string;
+  updated_at: string;
+}
+
 export type NormalOrderStatus =
+  | 'Pending'
   | 'Awaiting Payment'
   | 'Payment Verification Pending'
   | 'Payment Rejected'
   | 'Payment Failed'
   | 'Payment Cancelled'
   | 'Confirmed'
+  | 'Processing'
   | 'Preparing'
+  | 'Ready for Delivery'
   | 'Ready for Pickup'
+  | 'Out for Delivery'
+  | 'Delivered'
   | 'Completed'
   | 'Cancelled';
 
 export type PaymentStatus =
+  | 'Pending'
   | 'Awaiting Payment'
+  | 'Processing'
   | 'Verification Pending'
   | 'Approved'
   | 'Paid'
@@ -110,15 +153,15 @@ export type PaymentStatus =
   | 'Cancelled'
   | 'Refunded';
 
-export type PaymentProviderMethod = 'manual_upi' | 'razorpay';
+export type PaymentProviderMethod = 'manual_upi' | 'cod' | 'razorpay';
 
 export interface OrderItem {
   id: string;
   order_id: string;
   product_id: string;
   variant_id?: string;
-  variant_code?: number; // Snapshot of permanent unique Product Variant ID (e.g., 101)
-  pack_size?: string; // Snapshot of pack size (e.g., "100 g")
+  variant_code?: number;
+  pack_size?: string;
   product_name: string;
   unit: SellingUnit;
   quantity: number;
@@ -126,14 +169,32 @@ export interface OrderItem {
   subtotal: number;
 }
 
+/**
+ * STRICTLY PRICE-FREE item snapshot for Shopkeeper fulfillment.
+ */
+export interface ShopkeeperOrderItem {
+  variant_code?: number;
+  product_id: string;
+  product_name: string;
+  pack_size?: string;
+  unit: SellingUnit;
+  quantity: number;
+}
+
 export interface Order {
   id: string;
   order_id: string; // e.g., ORD1001
+  customer_uid?: string;
   customer_id: string; // e.g., USR1001
   customer_name: string;
   customer_mobile: string;
   customer_email: string;
+  delivery_address?: string;
+  delivery_instructions?: string;
   items: OrderItem[];
+  subtotal?: number;
+  delivery_charge?: number;
+  discount?: number;
   total_amount: number;
   payment_method?: PaymentProviderMethod;
   payment_status: PaymentStatus;
@@ -152,35 +213,55 @@ export interface Order {
   updated_at: string;
 }
 
+/**
+ * STRICTLY PRICE-FREE order mirror stored in /shopkeeperOrders.
+ * Contains zero prices, subtotals, totals, discounts, delivery charges, or payment amounts.
+ */
+export interface ShopkeeperOrder {
+  id: string;
+  order_id: string; // e.g., ORD1001
+  customer_id: string; // e.g., USR1001
+  customer_name: string;
+  customer_mobile: string;
+  delivery_instructions?: string;
+  items: ShopkeeperOrderItem[];
+  order_status: NormalOrderStatus;
+  processed_by_shopkeeper_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export type PreOrderStatus =
+  | 'Pending'
   | 'Awaiting Payment'
   | 'Payment Verification Pending'
   | 'Payment Rejected'
   | 'Payment Failed'
   | 'Payment Cancelled'
   | 'Confirmed'
+  | 'Processing'
   | 'Preparing'
+  | 'Ready for Delivery'
   | 'Ready for Pickup'
+  | 'Out for Delivery'
+  | 'Delivered'
   | 'Completed'
   | 'Cancelled';
 
-/**
- * STRICT BUSINESS RULE:
- * Pre-orders support 100% FULL PAYMENT ONLY during booking.
- * Do NOT add advance_amount or remaining_amount fields here.
- */
 export interface PreOrder {
   id: string;
-  pre_order_id: string | null; // e.g., PRE1001 — ONLY generated after backend/admin verifies 100% full payment
-  request_ref?: string; // Temporary reference while awaiting manual UPI verification
-  customer_id: string; // e.g., USR1001
+  pre_order_id: string | null; // e.g., PRE1001 — ONLY generated after admin verifies 100% full payment
+  request_ref?: string;
+  customer_uid?: string;
+  customer_id: string;
   customer_name: string;
   customer_mobile: string;
   customer_email: string;
+  delivery_address?: string;
   product_id: string;
   variant_id?: string;
-  variant_code?: number; // Snapshot of permanent unique Product Variant ID
-  pack_size?: string; // Snapshot of selected pack size
+  variant_code?: number;
+  pack_size?: string;
   product_name: string;
   product_image: string;
   unit: SellingUnit;
@@ -206,6 +287,30 @@ export interface PreOrder {
   updated_at: string;
 }
 
+/**
+ * STRICTLY PRICE-FREE pre-order mirror stored in /shopkeeperPreOrders.
+ * Contains zero prices, totals, or payment amounts.
+ */
+export interface ShopkeeperPreOrder {
+  id: string;
+  pre_order_id: string;
+  customer_id: string;
+  customer_name: string;
+  customer_mobile: string;
+  variant_code?: number;
+  product_name: string;
+  pack_size?: string;
+  unit: SellingUnit;
+  quantity: number;
+  product_image: string;
+  expected_collection_date: string;
+  notes: string;
+  pre_order_status: PreOrderStatus;
+  processed_by_shopkeeper_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PaymentVerificationHistoryEntry {
   action: 'submitted' | 'resubmitted' | 'approved' | 'rejected';
   actor_id: string;
@@ -219,7 +324,7 @@ export interface PaymentVerificationSubmission {
   id: string;
   order_type: 'normal_order' | 'pre_order_full';
   order_internal_id: string;
-  order_ref: string; // e.g. ORD1001 or PRE1001 (or REQ-PRE-xxxx before approval)
+  order_ref: string;
   customer_profile_id: string;
   customer_id: string;
   customer_name: string;
@@ -239,6 +344,7 @@ export interface PaymentVerificationSubmission {
   utr_number: string;
   proof_file_name: string;
   proof_storage_key: string;
+  proof_download_url?: string;
   proof_mime_type: string;
   proof_size_bytes: number;
   status: 'Verification Pending' | 'Approved' | 'Rejected';
@@ -255,32 +361,57 @@ export interface ManualUpiSettings {
   upi_id: string;
   display_name: string;
   qr_image_url: string;
+  qr_public_id?: string;
   instructions: string;
   updated_at: string;
 }
 
 export interface PaymentRecord {
   id: string;
+  customer_uid?: string;
   customer_id: string;
   customer_name: string;
   order_id: string | null;
   pre_order_id: string | null;
-  payment_gateway: 'Razorpay' | 'Manual UPI';
-  gateway_mode: 'live' | 'test_simulator' | 'manual_upi';
+  payment_gateway: 'Razorpay' | 'Manual UPI' | 'Cash on Delivery';
+  gateway_mode: 'live' | 'test_simulator' | 'manual_upi' | 'cod';
   razorpay_order_id: string;
   transaction_id: string;
   amount: number;
+  currency?: string;
   payment_type: 'normal_order' | 'pre_order_full';
   payment_status: PaymentStatus;
   verified: boolean;
   created_at: string;
+  updated_at?: string;
+}
+
+export interface PaymentTransactionRecord {
+  id: string;
+  payment_id: string;
+  order_id: string;
+  event_type: string;
+  previous_status: string;
+  new_status: string;
+  gateway_event_id: string;
+  actor_uid: string;
+  actor_role: UserRole;
+  note: string;
+  timestamp: string;
 }
 
 export interface InventoryLog {
   id: string;
   product_id: string;
   product_name: string;
-  change_type: 'manual_add' | 'manual_deduct' | 'manual_set' | 'order_deduct' | 'order_restock' | 'initial_seed';
+  change_type:
+    | 'manual_add'
+    | 'manual_deduct'
+    | 'manual_set'
+    | 'order_deduct'
+    | 'order_restock'
+    | 'initial_seed'
+    | 'shopkeeper_adjust';
   quantity_changed: number;
   previous_quantity: number;
   new_quantity: number;
@@ -308,6 +439,9 @@ export interface StoreSettings {
   store_address: string;
   pickup_hours: string;
   low_stock_threshold: number;
+  delivery_charge?: number;
+  free_delivery_threshold?: number;
+  cod_enabled?: boolean;
   razorpay_configured: boolean;
   manual_upi_enabled?: boolean;
 }
@@ -317,6 +451,7 @@ export interface AuthSessionUser {
   full_name: string;
   email: string;
   mobile_number: string;
+  address?: string;
   role: UserRole;
   status: AccountStatus;
   customer_id?: string;

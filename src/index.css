@@ -25,6 +25,14 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  .modal-scroll-area {
+    overflow-y: auto;
+    min-height: 0;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+  }
 }
 
 /* Smooth print styles for receipts and PDF reports */

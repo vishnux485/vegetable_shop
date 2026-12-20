@@ -11,7 +11,6 @@ import {
   Minus,
   Plus,
   Printer,
-  QrCode,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -21,7 +20,18 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { apiRequest, formatDate, formatDateTime, formatINR } from '../lib/api';
+import { formatDate, formatDateTime, formatINR } from '../lib/api';
+import { extractFriendlyError } from '../lib/firebase';
+import {
+  createCustomerOrder,
+  createCustomerPreOrder,
+  fetchStoreSettings,
+  fetchUpiSettings,
+  subscribeCustomerOrders,
+  subscribeCustomerPreOrders,
+  subscribePublicCatalog,
+  updateMyProfile,
+} from '../lib/firestoreService';
 import { ManualUpiPaymentModal, type ManualUpiSessionPayload } from './ManualUpiPaymentModal';
 import { NotificationCenter } from './NotificationCenter';
 import { PaymentProofViewerModal } from './PaymentProofViewerModal';
@@ -102,9 +112,13 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
-  // Profile form
+  // Profile & delivery form
   const [profName, setProfName] = useState(user?.full_name || '');
   const [profMobile, setProfMobile] = useState(user?.mobile_number || '');
+  const [profAddress, setProfAddress] = useState(user?.address || '');
+  const [checkoutAddress, setCheckoutAddress] = useState(user?.address || '');
+  const [checkoutInstructions, setCheckoutInstructions] = useState('');
+  const [checkoutMethod, setCheckoutMethod] = useState<'manual_upi' | 'cod'>('manual_upi');
 
   const showToast = useCallback((kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
@@ -113,55 +127,108 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
   const loadCatalog = useCallback(async () => {
     try {
-      const [cats, prods, preProds, sets, upi] = await Promise.all([
-        apiRequest<Category[]>('/api/catalog/categories'),
-        apiRequest<Product[]>('/api/catalog/products'),
-        apiRequest<Product[]>('/api/catalog/preorder-products'),
-        apiRequest<StoreSettings>('/api/catalog/settings'),
-        apiRequest<ManualUpiSettings>('/api/catalog/upi-settings'),
-      ]);
-      setCategories(cats);
-      setProducts(prods);
-      setPreOrderProducts(preProds);
+      const [sets, upi] = await Promise.all([fetchStoreSettings(), fetchUpiSettings()]);
       setSettings(sets);
       setUpiSettings(upi);
     } catch {
       // Keep UI calm on transient fetch errors
-    } finally {
-      setLoading(false);
     }
   }, []);
 
   const loadMyRecords = useCallback(async () => {
-    if (!user || user.role !== 'customer') return;
-    try {
-      const [ords, pres] = await Promise.all([
-        apiRequest<Order[]>('/api/orders/my'),
-        apiRequest<PreOrder[]>('/api/preorders/my'),
-      ]);
-      setMyOrders(ords);
-      setMyPreOrders(pres);
-    } catch {
-      // ignore
-    }
-  }, [user]);
+    // Live updates are handled by Firestore onSnapshot subscriptions below
+  }, []);
 
   useEffect(() => {
     loadCatalog();
+    const unsubCatalog = subscribePublicCatalog({
+      onCategories: setCategories,
+      onProducts: (all) => {
+        setProducts(all);
+        setPreOrderProducts(all.filter((p) => p.pre_order_enabled));
+        setLoading(false);
+      },
+      onError: () => {
+        setLoading(false);
+      },
+    });
+    return () => unsubCatalog();
   }, [loadCatalog]);
 
   useEffect(() => {
     if (user?.role === 'customer') {
-      loadMyRecords();
       setProfName(user.full_name);
       setProfMobile(user.mobile_number);
-      const timer = window.setInterval(loadMyRecords, 20000);
-      return () => window.clearInterval(timer);
+      setProfAddress(user.address || '');
+      setCheckoutAddress((prev) => prev || user.address || '');
+      const unsubOrders = subscribeCustomerOrders(user.id, setMyOrders);
+      const unsubPre = subscribeCustomerPreOrders(user.id, setMyPreOrders);
+      return () => {
+        unsubOrders();
+        unsubPre();
+      };
     } else {
       setMyOrders([]);
       setMyPreOrders([]);
     }
-  }, [user, loadMyRecords]);
+  }, [user]);
+
+  const anyModalOpen = Boolean(
+    cartOpen ||
+      checkoutOpen ||
+      bookingProduct ||
+      detailProduct ||
+      manualUpiSession ||
+      paymentSession ||
+      confirmedOrder ||
+      confirmedPreOrder ||
+      viewingProof
+  );
+
+  useEffect(() => {
+    if (!anyModalOpen) return;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverscroll = document.documentElement.style.overscrollBehavior;
+    const prevBodyOverscroll = document.body.style.overscrollBehavior;
+    const prevBodyPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overscrollBehavior = 'none';
+    document.body.style.overscrollBehavior = 'none';
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+
+    const blockOutsideScroll = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || !target.closest('.modal-scroll-area, .overflow-y-auto')) {
+        if (e.cancelable) e.preventDefault();
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !actionBusy) {
+        if (checkoutOpen) setCheckoutOpen(false);
+        else if (bookingProduct) setBookingProduct(null);
+      }
+    };
+
+    document.addEventListener('touchmove', blockOutsideScroll, { passive: false });
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.removeEventListener('touchmove', blockOutsideScroll);
+      window.removeEventListener('keydown', handleKeyDown);
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overscrollBehavior = prevHtmlOverscroll;
+      document.body.style.overscrollBehavior = prevBodyOverscroll;
+      document.body.style.paddingRight = prevBodyPaddingRight;
+    };
+  }, [anyModalOpen, actionBusy, checkoutOpen, bookingProduct]);
 
   const catNameMap = useMemo(
     () => new Map(categories.map((c) => [c.id, c.category_name])),
@@ -238,67 +305,38 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     setActionBusy(true);
     try {
       const itemLabel = `${cart.length} vegetable pack line${cart.length === 1 ? '' : 's'}`;
-      if (settings?.razorpay_configured) {
-        const res = await apiRequest<{
-          order_internal_id: string;
-          amount: number;
-          razorpay_order_id: string;
-          key_id: string | null;
-          gateway_mode: 'live' | 'test_simulator';
-          customer: { name: string; email: string; contact: string };
-        }>('/api/orders/create-payment-order', {
-          method: 'POST',
-          body: JSON.stringify({
-            items: cart.map((c) => ({
-              product_id: c.product.id,
-              variant_id: c.variant.id,
-              quantity: c.quantity,
-            })),
-          }),
-        });
-        setCheckoutOpen(false);
-        setCartOpen(false);
-        setPaymentSession({
-          kind: 'normal',
-          internalId: res.order_internal_id,
-          amount: res.amount,
-          razorpayOrderId: res.razorpay_order_id,
-          gatewayMode: res.gateway_mode,
-          keyId: res.key_id,
-          itemLabel,
-          customer: res.customer,
-        });
+      const activeSettings = settings || (await fetchStoreSettings());
+      const { order } = await createCustomerOrder({
+        user,
+        cart,
+        paymentMethod: checkoutMethod,
+        deliveryAddress: checkoutAddress.trim(),
+        deliveryInstructions: checkoutInstructions.trim(),
+        settings: activeSettings,
+      });
+
+      setCheckoutOpen(false);
+      setCartOpen(false);
+
+      if (checkoutMethod === 'cod') {
+        setCart([]);
+        setConfirmedOrder(order);
+        setTab('orders');
+        showToast('ok', `Order ${order.order_id} placed with Cash on Delivery. Payment remains pending until collection.`);
       } else {
-        const res = await apiRequest<{
-          order_internal_id: string;
-          order_ref: string;
-          amount: number;
-          upi_settings: ManualUpiSettings;
-        }>('/api/orders/manual-upi/init', {
-          method: 'POST',
-          body: JSON.stringify({
-            items: cart.map((c) => ({
-              product_id: c.product.id,
-              variant_id: c.variant.id,
-              quantity: c.quantity,
-            })),
-          }),
-        });
-        setUpiSettings(res.upi_settings);
-        setCheckoutOpen(false);
-        setCartOpen(false);
+        const latestUpi = upiSettings || (await fetchUpiSettings());
+        setUpiSettings(latestUpi);
         setManualUpiSession({
           kind: 'normal',
-          internalId: res.order_internal_id,
-          orderRef: res.order_ref,
-          amount: res.amount,
+          internalId: order.id,
+          orderRef: order.order_id,
+          amount: order.total_amount,
           itemLabel,
-          upiSettings: res.upi_settings,
+          upiSettings: latestUpi,
         });
-        loadMyRecords();
       }
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Unable to start checkout.');
+      showToast('err', extractFriendlyError(err, 'Unable to place order.'));
     } finally {
       setActionBusy(false);
     }
@@ -326,75 +364,36 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     e.preventDefault();
     if (!bookingProduct || !user) return;
     const chosenVariant = getActiveVariants(bookingProduct).find((v) => v.id === bookingVariantId);
+    if (!chosenVariant) {
+      showToast('err', 'Please select a valid pack size.');
+      return;
+    }
     setActionBusy(true);
     try {
-      const label = chosenVariant
-        ? `${bookingProduct.product_name} (${chosenVariant.pack_size} · #${chosenVariant.variant_code} × ${bookingQty} pack${bookingQty === 1 ? '' : 's'})`
-        : `${bookingProduct.product_name} (${bookingQty} ${bookingProduct.unit})`;
-      if (settings?.razorpay_configured) {
-        const res = await apiRequest<{
-          pre_order_internal_id: string;
-          amount: number;
-          razorpay_order_id: string;
-          key_id: string | null;
-          gateway_mode: 'live' | 'test_simulator';
-          customer: { name: string; email: string; contact: string };
-        }>('/api/preorders/create-payment-order', {
-          method: 'POST',
-          body: JSON.stringify({
-            product_id: bookingProduct.id,
-            variant_id: chosenVariant?.id,
-            quantity: bookingQty,
-            expected_collection_date: collectionDate,
-            notes: bookingNotes,
-            retry_id: retryPreOrderId || undefined,
-          }),
-        });
-        setBookingProduct(null);
-        setPaymentSession({
-          kind: 'preorder',
-          internalId: res.pre_order_internal_id,
-          amount: res.amount,
-          razorpayOrderId: res.razorpay_order_id,
-          gatewayMode: res.gateway_mode,
-          keyId: res.key_id,
-          itemLabel: label,
-          customer: res.customer,
-        });
-      } else {
-        const res = await apiRequest<{
-          pre_order_internal_id: string;
-          order_ref: string;
-          amount: number;
-          expected_collection_date: string;
-          upi_settings: ManualUpiSettings;
-        }>('/api/preorders/manual-upi/init', {
-          method: 'POST',
-          body: JSON.stringify({
-            product_id: bookingProduct.id,
-            variant_id: chosenVariant?.id,
-            quantity: bookingQty,
-            expected_collection_date: collectionDate,
-            notes: bookingNotes,
-            retry_id: retryPreOrderId || undefined,
-          }),
-        });
-        setUpiSettings(res.upi_settings);
-        setBookingProduct(null);
-        setRetryPreOrderId(null);
-        setManualUpiSession({
-          kind: 'preorder',
-          internalId: res.pre_order_internal_id,
-          orderRef: res.order_ref,
-          amount: res.amount,
-          itemLabel: label,
-          expectedCollectionDate: res.expected_collection_date,
-          upiSettings: res.upi_settings,
-        });
-        loadMyRecords();
-      }
+      const label = `${bookingProduct.product_name} (${chosenVariant.pack_size} · #${chosenVariant.variant_code} × ${bookingQty} pack${bookingQty === 1 ? '' : 's'})`;
+      const pre = await createCustomerPreOrder({
+        user,
+        product: bookingProduct,
+        variant: chosenVariant,
+        quantity: bookingQty,
+        expectedCollectionDate: collectionDate,
+        notes: bookingNotes,
+      });
+      const latestUpi = upiSettings || (await fetchUpiSettings());
+      setUpiSettings(latestUpi);
+      setBookingProduct(null);
+      setRetryPreOrderId(null);
+      setManualUpiSession({
+        kind: 'preorder',
+        internalId: pre.id,
+        orderRef: pre.request_ref || pre.id,
+        amount: pre.total_amount,
+        itemLabel: label,
+        expectedCollectionDate: pre.expected_collection_date,
+        upiSettings: latestUpi,
+      });
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Unable to start pre-order payment.');
+      showToast('err', extractFriendlyError(err, 'Unable to start pre-order payment.'));
     } finally {
       setActionBusy(false);
     }
@@ -406,7 +405,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     isResubmit: boolean
   ) => {
     try {
-      const latestUpi = upiSettings || (await apiRequest<ManualUpiSettings>('/api/catalog/upi-settings'));
+      const latestUpi = upiSettings || (await fetchUpiSettings());
       setUpiSettings(latestUpi);
       if (kind === 'normal') {
         const ord = record as Order;
@@ -435,22 +434,29 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         });
       }
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Could not load shop UPI settings.');
+      showToast('err', extractFriendlyError(err, 'Could not load shop UPI settings.'));
     }
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user) return;
     setActionBusy(true);
     try {
-      const data = await apiRequest<{ user: AuthSessionUser }>('/api/auth/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({ full_name: profName, mobile_number: profMobile }),
+      await updateMyProfile(user.id, {
+        full_name: profName,
+        mobile_number: profMobile,
+        address: profAddress,
       });
-      onUserUpdated(data.user);
-      showToast('ok', 'Profile updated.');
+      onUserUpdated({
+        ...user,
+        full_name: profName.trim(),
+        mobile_number: profMobile.trim(),
+        address: profAddress.trim(),
+      });
+      showToast('ok', 'Profile & delivery address updated.');
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Could not update profile.');
+      showToast('err', extractFriendlyError(err, 'Could not update profile.'));
     } finally {
       setActionBusy(false);
     }
@@ -510,7 +516,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
           {/* Zone 3: Cart & Account action */}
           <div className="flex items-center gap-2.5 shrink-0">
-            <NotificationCenter enabled={Boolean(user && user.role === 'customer')} />
+            <NotificationCenter enabled={Boolean(user && user.role === 'customer')} user={user} />
             <button
               type="button"
               onClick={() => setCartOpen(true)}
@@ -686,6 +692,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   {[1, 2, 3, 4].map((i) => (
                     <div key={i} className="h-80 animate-pulse rounded-xl bg-slate-100" />
                   ))}
+                </div>
+              ) : displayFeatured.length === 0 ? (
+                <div className="mt-8 rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-6 py-14 text-center">
+                  <Leaf className="mx-auto mb-3 h-8 w-8 text-emerald-700/70" />
+                  <h3 className="font-display text-lg font-semibold text-slate-900">
+                    Fresh produce will appear here soon
+                  </h3>
+                  <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
+                    Our store administrator has not published any vegetables yet. Once added in the Admin Console, they will appear live here.
+                  </p>
                 </div>
               ) : (
                 <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
@@ -1614,6 +1630,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-500"
                 />
               </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Delivery Address</label>
+                <textarea
+                  rows={2}
+                  value={profAddress}
+                  onChange={(e) => setProfAddress(e.target.value)}
+                  placeholder="House/Flat no., Street, Area, PIN code"
+                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-700"
+                />
+              </div>
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="submit"
@@ -1703,7 +1729,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto px-6 py-4">
+            <div className="modal-scroll-area flex-1 px-6 py-4">
               {cart.length === 0 ? (
                 <div className="py-16 text-center text-sm text-slate-500">
                   Your shopping cart is empty.
@@ -1791,16 +1817,31 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
       {/* Normal Checkout Review Modal */}
       {checkoutOpen && user && (
-        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4">
-          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-              <h2 className="font-display text-xl font-bold text-slate-900">Confirm Order Details</h2>
-              <button type="button" onClick={() => setCheckoutOpen(false)} className="text-slate-400 hover:text-slate-700">
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center overflow-hidden overscroll-contain bg-slate-950/45 p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="checkout-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !actionBusy) setCheckoutOpen(false);
+          }}
+        >
+          <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
+              <h2 id="checkout-modal-title" className="font-display text-lg font-bold text-slate-900 sm:text-xl">
+                Confirm Order Details
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCheckoutOpen(false)}
+                aria-label="Close checkout"
+                className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="space-y-5 p-6">
-              <dl className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4 text-xs">
+            <div className="modal-scroll-area flex-1 space-y-5 px-5 py-4 sm:px-6 sm:py-5">
+              <dl className="grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-4 text-xs sm:grid-cols-2">
                 <div>
                   <dt className="text-slate-500">Customer Name</dt>
                   <dd className="mt-0.5 font-semibold text-slate-900">{user.full_name}</dd>
@@ -1818,31 +1859,77 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   <dd className="mt-0.5 truncate font-medium text-slate-800">{user.email}</dd>
                 </div>
               </dl>
-              <div className="max-h-48 divide-y divide-slate-100 overflow-y-auto text-sm">
+              <div className="divide-y divide-slate-100 text-sm">
                 {cart.map((c) => (
-                  <div key={c.variant.id} className="flex justify-between gap-2 py-2">
-                    <span>
+                  <div key={c.variant.id} className="flex items-start justify-between gap-3 py-2">
+                    <span className="min-w-0">
                       <span className="mr-1.5 font-mono text-[11px] font-bold text-emerald-800">
                         #{c.variant.variant_code}
                       </span>
                       {c.product.product_name} ({c.variant.pack_size}) × {c.quantity} pack{c.quantity === 1 ? '' : 's'}
                     </span>
-                    <span className="font-mono tabular-nums">{formatINR(c.variant.price * c.quantity)}</span>
+                    <span className="shrink-0 font-mono tabular-nums">{formatINR(c.variant.price * c.quantity)}</span>
                   </div>
                 ))}
               </div>
-              <div className="flex items-center justify-between border-t border-slate-200 pt-4">
+              <div className="space-y-3 border-t border-slate-100 pt-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Delivery Address (optional for pickup)</label>
+                  <textarea
+                    rows={2}
+                    value={checkoutAddress}
+                    onChange={(e) => setCheckoutAddress(e.target.value)}
+                    placeholder="Enter delivery address or leave blank for store pickup"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs outline-none focus:border-emerald-700"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Delivery / Packing Instructions</label>
+                  <input
+                    type="text"
+                    value={checkoutInstructions}
+                    onChange={(e) => setCheckoutInstructions(e.target.value)}
+                    placeholder="e.g. Call on arrival, firm tomatoes"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs outline-none focus:border-emerald-700"
+                  />
+                </div>
+                <div>
+                  <p className="mb-1.5 text-xs font-medium text-slate-700">Payment Method</p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() => setCheckoutMethod('manual_upi')}
+                      className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                        checkoutMethod === 'manual_upi'
+                          ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="block font-semibold">Manual UPI QR</span>
+                      <span className="text-[11px] opacity-80">GPay, PhonePe, Paytm</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={settings?.cod_enabled === false}
+                      onClick={() => setCheckoutMethod('cod')}
+                      className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors disabled:opacity-40 ${
+                        checkoutMethod === 'cod'
+                          ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="block font-semibold">Cash on Delivery</span>
+                      <span className="text-[11px] opacity-80">Pay on collection</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="shrink-0 space-y-3 border-t border-slate-200 bg-white px-5 py-4 sm:px-6">
+              <div className="flex items-center justify-between">
                 <span className="text-sm font-medium text-slate-700">Payable Total</span>
                 <span className="font-display text-2xl font-bold text-slate-900 tabular-nums">
                   {formatINR(cartTotal)}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900">
-                <QrCode className="h-4 w-4 text-emerald-700 shrink-0" />
-                <span>
-                  {settings?.razorpay_configured
-                    ? 'Online payment gateway is active.'
-                    : 'Active method: Manual UPI QR Code Payment (GPay, PhonePe, Paytm, BHIM).'}
                 </span>
               </div>
               <button
@@ -1852,9 +1939,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 className="w-full rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
               >
                 {actionBusy
-                  ? 'Preparing payment…'
-                  : settings?.razorpay_configured
-                  ? `Pay ${formatINR(cartTotal)} with Razorpay`
+                  ? 'Placing order…'
+                  : checkoutMethod === 'cod'
+                  ? `Place Order (${formatINR(cartTotal)} COD)`
                   : `Pay ${formatINR(cartTotal)} via UPI QR`}
               </button>
             </div>
@@ -1869,126 +1956,143 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         const bpUnitPrice = bpVariant ? (bpVariant.pre_order_price ?? bpVariant.price) : (bookingProduct.pre_order_price || bookingProduct.price);
         const bpTotal = bookingQty * bpUnitPrice;
         return (
-          <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4">
-            <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-              <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-                <div>
-                  <h2 className="font-display text-xl font-bold text-slate-900">
+          <div
+            className="no-print fixed inset-0 z-50 flex items-center justify-center overflow-hidden overscroll-contain bg-slate-950/45 p-3 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="preorder-modal-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !actionBusy) setBookingProduct(null);
+            }}
+          >
+            <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+              <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
+                <div className="min-w-0 pr-3">
+                  <h2 id="preorder-modal-title" className="font-display text-lg font-bold text-slate-900 sm:text-xl">
                     Pre-Order: {bookingProduct.product_name}
                   </h2>
                   <p className="text-xs text-slate-500">
                     100% full online payment required to confirm booking
                   </p>
                 </div>
-                <button type="button" onClick={() => setBookingProduct(null)} className="text-slate-400 hover:text-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setBookingProduct(null)}
+                  aria-label="Close pre-order booking"
+                  className="shrink-0 rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                >
                   <X className="h-5 w-5" />
                 </button>
               </div>
-              <form onSubmit={startPreOrderPayment} className="space-y-4 p-6">
-                <dl className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3.5 text-xs">
-                  <div>
-                    <dt className="text-slate-500">Customer</dt>
-                    <dd className="font-semibold text-slate-900">{user.full_name} ({user.customer_id})</dd>
-                  </div>
-                  <div>
-                    <dt className="text-slate-500">Mobile</dt>
-                    <dd className="font-medium text-slate-800">{user.mobile_number}</dd>
-                  </div>
-                </dl>
-                {bpVariants.length > 0 && (
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-700">
-                      Select Pack Size &amp; Variant ID
-                    </label>
-                    <div className="flex flex-wrap gap-2">
-                      {bpVariants.map((v) => {
-                        const sel = bpVariant?.id === v.id;
-                        const vp = v.pre_order_price ?? v.price;
-                        return (
-                          <button
-                            key={v.id}
-                            type="button"
-                            onClick={() => setBookingVariantId(v.id)}
-                            className={`rounded-lg border px-3 py-1.5 text-left text-xs transition-colors ${
-                              sel
-                                ? 'border-emerald-700 bg-emerald-50 text-emerald-950 font-semibold'
-                                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                            }`}
-                          >
-                            <span className="font-mono text-[11px] font-bold text-emerald-800">#{v.variant_code}</span>{' '}
-                            {v.pack_size} · <span className="font-mono">{formatINR(vp)}</span>
-                          </button>
-                        );
-                      })}
+              <form onSubmit={startPreOrderPayment} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <div className="modal-scroll-area flex-1 space-y-4 px-5 py-4 sm:px-6 sm:py-5">
+                  <dl className="grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-3.5 text-xs sm:grid-cols-2">
+                    <div>
+                      <dt className="text-slate-500">Customer</dt>
+                      <dd className="font-semibold text-slate-900">{user.full_name} ({user.customer_id})</dd>
+                    </div>
+                    <div>
+                      <dt className="text-slate-500">Mobile</dt>
+                      <dd className="font-medium text-slate-800">{user.mobile_number}</dd>
+                    </div>
+                  </dl>
+                  {bpVariants.length > 0 && (
+                    <div>
+                      <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                        Select Pack Size &amp; Variant ID
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        {bpVariants.map((v) => {
+                          const sel = bpVariant?.id === v.id;
+                          const vp = v.pre_order_price ?? v.price;
+                          return (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => setBookingVariantId(v.id)}
+                              className={`rounded-lg border px-3 py-1.5 text-left text-xs transition-colors ${
+                                sel
+                                  ? 'border-emerald-700 bg-emerald-50 font-semibold text-emerald-950'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                              }`}
+                            >
+                              <span className="font-mono text-[11px] font-bold text-emerald-800">#{v.variant_code}</span>{' '}
+                              {v.pack_size} · <span className="font-mono">{formatINR(vp)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        Quantity ({bpVariant ? 'packs' : bookingProduct.unit})
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        min={bookingProduct.pre_order_min_qty}
+                        max={bookingProduct.pre_order_max_qty}
+                        value={bookingQty}
+                        onChange={(e) => setBookingQty(Number(e.target.value))}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums outline-none focus:border-emerald-700"
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Limit: {bookingProduct.pre_order_min_qty}–{bookingProduct.pre_order_max_qty} {bpVariant ? 'packs' : bookingProduct.unit}
+                      </p>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        Expected Collection Date
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        min={new Date().toISOString().slice(0, 10)}
+                        value={collectionDate}
+                        onChange={(e) => setCollectionDate(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-700"
+                      />
                     </div>
                   </div>
-                )}
-                <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">
-                      Quantity ({bpVariant ? 'packs' : bookingProduct.unit})
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min={bookingProduct.pre_order_min_qty}
-                      max={bookingProduct.pre_order_max_qty}
-                      value={bookingQty}
-                      onChange={(e) => setBookingQty(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums outline-none focus:border-emerald-700"
-                    />
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      Limit: {bookingProduct.pre_order_min_qty}–{bookingProduct.pre_order_max_qty} {bpVariant ? 'packs' : bookingProduct.unit}
-                    </p>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">
-                      Expected Collection Date
-                    </label>
-                    <input
-                      type="date"
-                      required
-                      min={new Date().toISOString().slice(0, 10)}
-                      value={collectionDate}
-                      onChange={(e) => setCollectionDate(e.target.value)}
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Additional Notes (Optional)</label>
+                    <textarea
+                      rows={2}
+                      value={bookingNotes}
+                      onChange={(e) => setBookingNotes(e.target.value)}
+                      placeholder="Preferred ripeness, packing preference, or pickup time…"
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-700"
                     />
                   </div>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Additional Notes (Optional)</label>
-                  <textarea
-                    rows={2}
-                    value={bookingNotes}
-                    onChange={(e) => setBookingNotes(e.target.value)}
-                    placeholder="Preferred ripeness, packing preference, or pickup time…"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-700"
-                  />
-                </div>
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-xs font-medium text-emerald-900">
-                      Complete Booking Total ({bookingQty} × {formatINR(bpUnitPrice)}{bpVariant ? ` · #${bpVariant.variant_code}` : ''})
-                    </span>
-                    <span className="font-display text-2xl font-bold text-emerald-950 tabular-nums shrink-0">
-                      {formatINR(bpTotal)}
-                    </span>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-xs font-medium text-emerald-900">
+                        Complete Booking Total ({bookingQty} × {formatINR(bpUnitPrice)}{bpVariant ? ` · #${bpVariant.variant_code}` : ''})
+                      </span>
+                      <span className="shrink-0 font-display text-2xl font-bold text-emerald-950 tabular-nums">
+                        {formatINR(bpTotal)}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-emerald-800">
+                      Only 100% full payment is accepted. No partial advance, no balance at pickup, and no COD.
+                    </p>
                   </div>
-                  <p className="mt-1.5 text-[11px] text-emerald-800">
-                    Only 100% full payment is accepted. No partial advance, no balance at pickup, and no COD.
-                  </p>
                 </div>
-                <button
-                  type="submit"
-                  disabled={actionBusy}
-                  className="w-full rounded-lg bg-emerald-800 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
-                >
-                  {actionBusy
-                    ? 'Preparing payment…'
-                    : settings?.razorpay_configured
-                    ? `Proceed to Full Payment (${formatINR(bpTotal)})`
-                    : `Pay Full ${formatINR(bpTotal)} via UPI QR`}
-                </button>
+                <div className="shrink-0 border-t border-slate-200 bg-white px-5 py-4 sm:px-6">
+                  <button
+                    type="submit"
+                    disabled={actionBusy}
+                    className="w-full rounded-lg bg-emerald-800 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
+                  >
+                    {actionBusy
+                      ? 'Preparing payment…'
+                      : settings?.razorpay_configured
+                      ? `Proceed to Full Payment (${formatINR(bpTotal)})`
+                      : `Pay Full ${formatINR(bpTotal)} via UPI QR`}
+                  </button>
+                </div>
               </form>
             </div>
           </div>
@@ -2074,17 +2178,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       })()}
 
       {/* Manual UPI QR Code Payment Modal */}
-      {manualUpiSession && (
+      {manualUpiSession && user && (
         <ManualUpiPaymentModal
           session={manualUpiSession}
+          user={user}
           onSubmitted={(res) => {
             const kind = manualUpiSession.kind;
             if (kind === 'normal' && !manualUpiSession.isResubmit) {
               setCart([]);
             }
             showToast('ok', res.message);
-            loadCatalog();
-            loadMyRecords();
           }}
           onClose={() => {
             const kind = manualUpiSession.kind;

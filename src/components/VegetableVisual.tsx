@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 interface VegetableVisualProps {
   src?: string;
@@ -34,6 +34,11 @@ const getTheme = (name: string): { bg: string; accent: string; secondary: string
 
 export const VegetableVisual: React.FC<VegetableVisualProps> = ({ src, name, className = '' }) => {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
   const showImage = Boolean(src && src.trim() && !failed);
 
   if (showImage) {

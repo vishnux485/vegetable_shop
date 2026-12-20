@@ -1,14 +1,46 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, Leaf, Lock, ShieldCheck, Store, User } from 'lucide-react';
-import { apiRequest, setAuthToken } from '../lib/api';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Leaf,
+  Lock,
+  ShieldCheck,
+  Store,
+  User,
+} from 'lucide-react';
+import { extractFriendlyError } from '../lib/firebase';
+import {
+  AdminRegistrationError,
+  loginWithPortal,
+  registerAdminAccount,
+  registerCustomerAccount,
+  sendResetPassword,
+} from '../lib/firestoreService';
 import type { AuthSessionUser, UserRole } from '../types';
+
+export type AuthMode = 'login' | 'register' | 'register-admin';
 
 interface AuthViewProps {
   portal: UserRole;
-  initialMode?: 'login' | 'register';
+  initialMode?: AuthMode;
   onSuccess: (user: AuthSessionUser) => void;
   onBack: () => void;
   onSwitchPortal: (portal: UserRole) => void;
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function getPasswordChecks(pw: string) {
+  return [
+    { label: 'At least 8 characters', ok: pw.length >= 8 },
+    { label: 'Uppercase letter (A-Z)', ok: /[A-Z]/.test(pw) },
+    { label: 'Lowercase letter (a-z)', ok: /[a-z]/.test(pw) },
+    { label: 'Number (0-9)', ok: /\d/.test(pw) },
+    { label: 'Special character (!@#$…)', ok: /[^A-Za-z0-9]/.test(pw) },
+  ];
 }
 
 export const AuthView: React.FC<AuthViewProps> = ({
@@ -18,62 +50,148 @@ export const AuthView: React.FC<AuthViewProps> = ({
   onBack,
   onSwitchPortal,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'admin-setup'>(
-    portal === 'customer' ? initialMode : 'login'
+  const resolveInitialMode = (p: UserRole, m: AuthMode): 'login' | 'register' | 'register-admin' => {
+    if (p === 'admin' && m === 'register-admin') return 'register-admin';
+    if (p === 'customer' && m === 'register') return 'register';
+    return 'login';
+  };
+
+  const [mode, setMode] = useState<'login' | 'register' | 'register-admin' | 'forgot'>(
+    resolveInitialMode(portal, initialMode)
   );
   const [fullName, setFullName] = useState('');
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [adminCode, setAdminCode] = useState('');
   const [rememberEmail, setRememberEmail] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [showAdminCode, setShowAdminCode] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [duplicateEmailPrompt, setDuplicateEmailPrompt] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
-  const [adminSetupNeeded, setAdminSetupNeeded] = useState(false);
 
   useEffect(() => {
     setError(null);
     setInfo(null);
-    if (portal !== 'customer' && mode === 'register') {
+    setDuplicateEmailPrompt(false);
+    setAdminCode('');
+    if (portal === 'shopkeeper') {
+      setMode('login');
+    } else if (portal === 'admin' && mode === 'register') {
+      setMode('login');
+    } else if (portal === 'customer' && mode === 'register-admin') {
       setMode('login');
     }
     const savedEmail = localStorage.getItem(`fh_last_email_${portal}`);
     if (savedEmail) setEmail(savedEmail);
-
-    if (portal === 'admin') {
-      apiRequest<{ hasAdmin: boolean; adminSetupRequired: boolean }>('/api/auth/status')
-        .then((s) => {
-          setAdminSetupNeeded(s.adminSetupRequired);
-          if (s.adminSetupRequired) setMode('admin-setup');
-        })
-        .catch(() => {});
-    }
   }, [portal]);
+
+  const passwordChecks = getPasswordChecks(password);
+  const isStrongPassword = passwordChecks.every((c) => c.ok);
+
+  const switchToAdminLogin = () => {
+    setMode('login');
+    setError(null);
+    setInfo(null);
+    setDuplicateEmailPrompt(false);
+    setAdminCode('');
+    setPassword('');
+    setConfirmPassword('');
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setInfo(null);
+    setDuplicateEmailPrompt(false);
 
     if (mode === 'forgot') {
+      if (!EMAIL_PATTERN.test(email.trim())) {
+        setError('Please enter a valid email address.');
+        return;
+      }
       setLoading(true);
       try {
-        const res = await apiRequest<{ message: string }>('/api/auth/forgot-password', {
-          method: 'POST',
-          body: JSON.stringify({ email }),
-        });
-        setInfo(res.message);
+        await sendResetPassword(email);
+        setInfo('Password reset link sent. Please check your inbox (and spam folder).');
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to process request.');
+        setError(extractFriendlyError(err, 'Unable to send reset email.'));
       } finally {
         setLoading(false);
       }
       return;
     }
 
-    if (mode === 'register' || mode === 'admin-setup') {
+    if (mode === 'register-admin') {
+      const trimmedName = fullName.trim();
+      const trimmedEmail = email.trim().toLowerCase();
+      const trimmedPhone = mobile.trim();
+      const phoneDigits = trimmedPhone.replace(/\D/g, '');
+
+      if (trimmedName.length < 2) {
+        setError('Please enter your full name (at least 2 characters).');
+        return;
+      }
+      if (!EMAIL_PATTERN.test(trimmedEmail)) {
+        setError('Please enter a valid email address.');
+        return;
+      }
+      if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+        setError('Please enter a valid phone number (10 to 15 digits).');
+        return;
+      }
+      if (!isStrongPassword) {
+        setError(
+          'Password must be at least 8 characters and include uppercase, lowercase, a number, and a special character.'
+        );
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+      if (!adminCode.trim()) {
+        setError('Admin Registration Code is required.');
+        return;
+      }
+
+      setLoading(true);
+      try {
+        const signedIn = await registerAdminAccount({
+          fullName: trimmedName,
+          email: trimmedEmail,
+          phoneNumber: trimmedPhone,
+          password,
+          confirmPassword,
+          adminRegistrationCode: adminCode.trim(),
+        });
+        setAdminCode('');
+        if (rememberEmail && trimmedEmail) {
+          localStorage.setItem('fh_last_email_admin', trimmedEmail);
+        }
+        onSuccess(signedIn);
+      } catch (err) {
+        if (err instanceof AdminRegistrationError && (err.code === 'EMAIL_ALREADY_EXISTS' || err.status === 409)) {
+          setDuplicateEmailPrompt(true);
+          setError(err.message);
+        } else {
+          setError(extractFriendlyError(err, 'Unable to register administrator account.'));
+        }
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (mode === 'register') {
+      if (!EMAIL_PATTERN.test(email.trim())) {
+        setError('Please enter a valid email address.');
+        return;
+      }
       if (password !== confirmPassword) {
         setError('Passwords do not match.');
         return;
@@ -82,41 +200,24 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
     setLoading(true);
     try {
-      let data: { token: string; user: AuthSessionUser };
-      if (mode === 'admin-setup') {
-        data = await apiRequest('/api/auth/admin-setup', {
-          method: 'POST',
-          body: JSON.stringify({
-            full_name: fullName,
-            email,
-            mobile_number: mobile,
-            password,
-          }),
-        });
-      } else if (mode === 'register') {
-        data = await apiRequest('/api/auth/register', {
-          method: 'POST',
-          body: JSON.stringify({
-            full_name: fullName,
-            mobile_number: mobile,
-            email,
-            password,
-          }),
+      let signedIn: AuthSessionUser;
+      if (mode === 'register') {
+        signedIn = await registerCustomerAccount({
+          fullName,
+          mobileNumber: mobile,
+          email,
+          password,
         });
       } else {
-        data = await apiRequest('/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({ email, password, portal }),
-        });
+        signedIn = await loginWithPortal(email, password, portal);
       }
 
       if (rememberEmail && email.trim()) {
         localStorage.setItem(`fh_last_email_${portal}`, email.trim().toLowerCase());
       }
-      setAuthToken(data.token);
-      onSuccess(data.user);
+      onSuccess(signedIn);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.');
+      setError(extractFriendlyError(err, 'Authentication failed.'));
     } finally {
       setLoading(false);
     }
@@ -131,22 +232,23 @@ export const AuthView: React.FC<AuthViewProps> = ({
     },
     shopkeeper: {
       title: 'Shopkeeper sign in',
-      subtitle: 'Prepare verified orders, search IDs, and confirm customer handovers.',
+      subtitle: 'Manage product stock, prepare confirmed orders, and handle handovers.',
       icon: Store,
       accent: 'text-emerald-800',
     },
     admin: {
-      title: mode === 'admin-setup' ? 'First-time admin setup' : 'Administrator sign in',
+      title: mode === 'register-admin' ? 'Admin registration' : 'Administrator sign in',
       subtitle:
-        mode === 'admin-setup'
-          ? 'Create the primary administrator account to unlock catalog, inventory, and reporting.'
-          : 'Manage products, pre-order schedules, inventory, staff, and analytics.',
+        mode === 'register-admin'
+          ? 'Create a verified administrator account using your server-issued registration code.'
+          : 'Manage products, prices, pre-orders, inventory, shopkeepers, and financial reports.',
       icon: ShieldCheck,
       accent: 'text-slate-900',
     },
   }[portal];
 
   const Icon = portalMeta.icon;
+  const isAnyRegister = mode === 'register' || mode === 'register-admin';
 
   return (
     <div className="min-h-screen bg-slate-50 px-4 py-8 sm:px-6 lg:flex lg:items-center lg:justify-center">
@@ -170,13 +272,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
               Fresh produce from harvest table to pickup counter.
             </h2>
             <p className="mt-4 text-sm leading-relaxed text-emerald-100/90">
-              One connected system linking customer shopping, advance full-payment pre-orders, shopkeeper fulfillment, and admin inventory control.
+              One connected Firebase system linking customer shopping, advance full-payment pre-orders, price-free shopkeeper fulfillment, and admin control.
             </p>
           </div>
           <div className="space-y-3 border-t border-white/15 pt-6 text-xs text-emerald-100/80">
             <div className="flex items-center gap-2">
               <Lock className="h-3.5 w-3.5 text-emerald-300" />
-              <span>Role-protected access with server-verified sessions</span>
+              <span>Protected by Firebase Authentication &amp; Security Rules</span>
             </div>
             <p className="text-emerald-200/70">Switch portal</p>
             <div className="flex flex-wrap gap-3 text-xs font-medium">
@@ -230,34 +332,35 @@ export const AuthView: React.FC<AuthViewProps> = ({
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">{portalMeta.subtitle}</p>
 
-          {portal === 'admin' && adminSetupNeeded && mode === 'admin-setup' && (
-            <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-              No administrator account exists yet. Complete this one-time setup to claim the admin console; it locks permanently once submitted.
-            </div>
-          )}
-
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-            {(mode === 'register' || mode === 'admin-setup') && (
+            {isAnyRegister && (
               <>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">Full Name</label>
                   <input
                     type="text"
                     required
+                    minLength={2}
+                    maxLength={120}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Arun Kumar"
+                    placeholder={mode === 'register-admin' ? 'e.g. Store Administrator' : 'e.g. Arun Kumar'}
+                    autoComplete="name"
                     className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Mobile Number</label>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    {mode === 'register-admin' ? 'Phone Number' : 'Mobile Number'}
+                  </label>
                   <input
                     type="tel"
                     required
+                    maxLength={32}
                     value={mobile}
                     onChange={(e) => setMobile(e.target.value)}
-                    placeholder="e.g. 9876543210"
+                    placeholder="e.g. +91 9876543210"
+                    autoComplete="tel"
                     className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                   />
                 </div>
@@ -269,9 +372,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <input
                 type="email"
                 required
+                maxLength={200}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@example.com"
+                autoComplete="email"
                 className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
               />
             </div>
@@ -283,10 +388,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={mode === 'admin-setup' ? 8 : 6}
+                    minLength={mode === 'register-admin' ? 8 : 6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter password"
+                    placeholder={mode === 'register-admin' ? 'Create a strong password' : 'Enter password'}
+                    autoComplete={isAnyRegister ? 'new-password' : 'current-password'}
                     className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                   />
                   <button
@@ -298,20 +404,85 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
+
+                {mode === 'register-admin' && password.length > 0 && (
+                  <ul className="mt-2 grid grid-cols-1 gap-1 sm:grid-cols-2">
+                    {passwordChecks.map((check) => (
+                      <li
+                        key={check.label}
+                        className={`flex items-center gap-1.5 text-[11px] ${
+                          check.ok ? 'text-emerald-700' : 'text-slate-500'
+                        }`}
+                      >
+                        <CheckCircle2
+                          className={`h-3 w-3 shrink-0 ${check.ok ? 'text-emerald-600' : 'text-slate-300'}`}
+                        />
+                        <span>{check.label}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
 
-            {(mode === 'register' || mode === 'admin-setup') && (
+            {isAnyRegister && (
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700">Confirm Password</label>
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter password"
-                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
-                />
+                <div className="relative">
+                  <input
+                    type={mode === 'register-admin' ? (showConfirmPassword ? 'text' : 'password') : showPassword ? 'text' : 'password'}
+                    required
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter password"
+                    autoComplete="new-password"
+                    className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
+                  />
+                  {mode === 'register-admin' && (
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    >
+                      {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  )}
+                </div>
+                {confirmPassword.length > 0 && confirmPassword !== password && (
+                  <p className="mt-1 text-[11px] text-rose-600">Passwords do not match.</p>
+                )}
+              </div>
+            )}
+
+            {mode === 'register-admin' && (
+              <div>
+                <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                  <KeyRound className="h-3.5 w-3.5 text-slate-500" />
+                  Admin Registration Code
+                </label>
+                <div className="relative">
+                  <input
+                    type={showAdminCode ? 'text' : 'password'}
+                    required
+                    autoComplete="off"
+                    value={adminCode}
+                    onChange={(e) => setAdminCode(e.target.value)}
+                    placeholder="Enter server-issued registration code"
+                    className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminCode((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    aria-label={showAdminCode ? 'Hide registration code' : 'Show registration code'}
+                  >
+                    {showAdminCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Verified strictly on the server via Netlify Functions &amp; Firebase Admin SDK. Never stored in the browser.
+                </p>
               </div>
             )}
 
@@ -341,8 +512,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
             )}
 
             {error && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
-                {error}
+              <div className="whitespace-pre-line break-words rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs leading-relaxed text-rose-800">
+                <p>{error}</p>
+                {duplicateEmailPrompt && (
+                  <button
+                    type="button"
+                    onClick={switchToAdminLogin}
+                    className="mt-2 inline-flex items-center font-semibold text-emerald-800 underline underline-offset-2 hover:text-emerald-900"
+                  >
+                    Go to Admin Login
+                  </button>
+                )}
               </div>
             )}
             {info && (
@@ -358,12 +538,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
             >
               {loading
                 ? 'Please wait…'
-                : mode === 'admin-setup'
-                ? 'Create Admin Account'
+                : mode === 'register-admin'
+                ? 'Register Admin'
                 : mode === 'register'
                 ? 'Create Account'
                 : mode === 'forgot'
-                ? 'Request Reset Instructions'
+                ? 'Send Reset Link'
                 : 'Sign In'}
             </button>
           </form>
@@ -381,26 +561,54 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 Create new customer account
               </button>
             )}
-            {(mode === 'register' || mode === 'forgot') && (
+            {portal === 'admin' && mode === 'login' && (
               <button
                 type="button"
                 onClick={() => {
-                  setMode('login');
+                  setMode('register-admin');
                   setError(null);
                   setInfo(null);
+                  setDuplicateEmailPrompt(false);
+                  setPassword('');
+                  setConfirmPassword('');
+                  setAdminCode('');
                 }}
                 className="font-medium text-emerald-700 hover:text-emerald-800"
               >
-                Back to sign in
+                Register Admin account
+              </button>
+            )}
+            {(mode === 'register' || mode === 'register-admin' || mode === 'forgot') && (
+              <button
+                type="button"
+                onClick={switchToAdminLogin}
+                className="font-medium text-emerald-700 hover:text-emerald-800"
+              >
+                Back to Login
               </button>
             )}
             {portal === 'shopkeeper' && (
-              <span className="text-slate-500">Shopkeeper accounts are created by the Admin.</span>
+              <span className="text-slate-500">Shopkeeper accounts are created by the Admin only.</span>
             )}
-            {portal === 'admin' && !adminSetupNeeded && (
-              <span className="text-slate-500">Protected administrator access.</span>
+            {portal === 'admin' && mode === 'login' && (
+              <span className="text-slate-500">Requires trusted Admin claim or code.</span>
             )}
           </div>
+          {mode === 'login' && portal === 'customer' && (
+            <p className="mt-3 text-[11px] text-slate-400">
+              Admin, Shopkeeper, and Customer accounts can all sign in here and are redirected automatically to their assigned dashboard.
+            </p>
+          )}
+          {mode === 'register' && (
+            <p className="mt-3 text-[11px] text-slate-400">
+              Public registration always creates a Customer account.
+            </p>
+          )}
+          {mode === 'register-admin' && (
+            <p className="mt-3 text-[11px] text-slate-400">
+              Admin accounts are provisioned exclusively by the trusted backend with verified Custom Claims and a matching <code className="font-mono">/admins</code> record.
+            </p>
+          )}
         </div>
       </div>
     </div>

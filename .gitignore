@@ -1,7 +1,6 @@
 node_modules/
 build/
 dist/
-netlify-functions/
 coverage/
 .DS_Store
 *.log

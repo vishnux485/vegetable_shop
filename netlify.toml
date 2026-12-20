@@ -1,18 +1,13 @@
 [build]
-  command = "npm run build && npm run build:netlify"
+  command = "npm run build"
   publish = "dist"
 
 [functions]
-  directory = "netlify-functions"
-  node_bundler = "none"
-  included_files = ["data/store.json"]
+  node_bundler = "esbuild"
+  external_node_modules = ["firebase-admin"]
+  included_files = ["firebase-applet-config.json"]
 
-[[redirects]]
-  from = "/api/*"
-  to = "/.netlify/functions/api/:splat"
-  status = 200
-  force = true
-
+# Netlify Functions using config.path (e.g. /api/admin/register) take precedence over SPA fallback
 [[redirects]]
   from = "/*"
   to = "/index.html"

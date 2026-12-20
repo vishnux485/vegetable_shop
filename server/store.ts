@@ -50,12 +50,7 @@ export interface StoreSchema {
   };
 }
 
-const IS_SERVERLESS = Boolean(
-  process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
-);
-const BUNDLED_DATA_DIR = path.resolve(process.cwd(), 'data');
-const BUNDLED_DATA_FILE = path.join(BUNDLED_DATA_DIR, 'store.json');
-const DATA_DIR = IS_SERVERLESS ? path.join('/tmp', 'freshharvest-data') : BUNDLED_DATA_DIR;
+const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DATA_FILE = path.join(DATA_DIR, 'store.json');
 const PROOFS_DIR = path.join(DATA_DIR, 'payment-proofs');
 
@@ -659,17 +654,11 @@ let cache: StoreSchema | null = null;
 const ensureLoaded = (): StoreSchema => {
   if (cache) return cache;
   try {
-    const sourceFile = fs.existsSync(DATA_FILE)
-      ? DATA_FILE
-      : IS_SERVERLESS && fs.existsSync(BUNDLED_DATA_FILE)
-      ? BUNDLED_DATA_FILE
-      : null;
-    if (sourceFile) {
-      const raw = fs.readFileSync(sourceFile, 'utf8');
+    if (fs.existsSync(DATA_FILE)) {
+      const raw = fs.readFileSync(DATA_FILE, 'utf8');
       cache = JSON.parse(raw) as StoreSchema;
-      const seededFromBundle = sourceFile === BUNDLED_DATA_FILE && !fs.existsSync(DATA_FILE);
       // Safe non-destructive migration for Manual UPI fields
-      let migrated = seededFromBundle;
+      let migrated = false;
       if (!Array.isArray(cache.payment_verifications)) {
         cache.payment_verifications = [];
         migrated = true;

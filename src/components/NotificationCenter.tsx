@@ -1,48 +1,48 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bell, CheckCheck, X } from 'lucide-react';
-import { apiRequest, formatDateTime } from '../lib/api';
-import type { NotificationItem } from '../types';
+import { formatDateTime } from '../lib/api';
+import {
+  markAllNotificationsRead,
+  markNotificationRead,
+  subscribeNotifications,
+} from '../lib/firestoreService';
+import type { AuthSessionUser, NotificationItem } from '../types';
 
 interface NotificationCenterProps {
   enabled: boolean;
+  user?: AuthSessionUser | null;
 }
 
-export const NotificationCenter: React.FC<NotificationCenterProps> = ({ enabled }) => {
+export const NotificationCenter: React.FC<NotificationCenterProps> = ({ enabled, user }) => {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<NotificationItem[]>([]);
 
-  const load = useCallback(async () => {
-    if (!enabled) return;
-    try {
-      const data = await apiRequest<NotificationItem[]>('/api/notifications');
-      setItems(data);
-    } catch {
-      // Quietly ignore polling errors
-    }
-  }, [enabled]);
-
   useEffect(() => {
-    load();
-    const id = setInterval(load, 20000);
-    return () => clearInterval(id);
-  }, [load]);
+    if (!enabled || !user) {
+      setItems([]);
+      return;
+    }
+    const unsub = subscribeNotifications(user, setItems);
+    return () => unsub();
+  }, [enabled, user]);
 
-  if (!enabled) return null;
+  if (!enabled || !user) return null;
 
   const unread = items.filter((i) => !i.read).length;
 
-  const markAllRead = async () => {
+  const handleMarkAllRead = async () => {
+    const unreadIds = items.filter((i) => !i.read).map((i) => i.id);
     try {
-      await apiRequest('/api/notifications/read-all', { method: 'POST' });
+      await markAllNotificationsRead(unreadIds);
       setItems((prev) => prev.map((n) => ({ ...n, read: true })));
     } catch {
       // ignore
     }
   };
 
-  const markRead = async (id: string) => {
+  const handleMarkRead = async (id: string) => {
     try {
-      await apiRequest(`/api/notifications/${id}/read`, { method: 'POST' });
+      await markNotificationRead(id);
       setItems((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
     } catch {
       // ignore
@@ -53,10 +53,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ enabled 
     <div className="relative">
       <button
         type="button"
-        onClick={() => {
-          setOpen((v) => !v);
-          load();
-        }}
+        onClick={() => setOpen((v) => !v)}
         className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-emerald-700"
         aria-label="Notifications"
       >
@@ -81,7 +78,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ enabled 
                 {unread > 0 && (
                   <button
                     type="button"
-                    onClick={markAllRead}
+                    onClick={handleMarkAllRead}
                     className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
                   >
                     <CheckCheck className="h-3.5 w-3.5" />
@@ -106,7 +103,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ enabled 
                   <button
                     key={n.id}
                     type="button"
-                    onClick={() => markRead(n.id)}
+                    onClick={() => handleMarkRead(n.id)}
                     className={`block w-full px-4 py-3 text-left transition-colors hover:bg-slate-50 ${
                       n.read ? 'bg-white' : 'bg-emerald-50/40'
                     }`}

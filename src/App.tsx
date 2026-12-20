@@ -1,40 +1,70 @@
 import { useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { Loader2 } from 'lucide-react';
 import { AdminPortal } from './components/AdminPortal';
-import { AuthView } from './components/AuthViews';
+import { AuthView, type AuthMode } from './components/AuthViews';
 import { CustomerPortal } from './components/CustomerPortal';
 import { ShopkeeperPortal } from './components/ShopkeeperPortal';
-import { apiRequest, logoutSession, setAuthToken } from './lib/api';
+import { auth } from './lib/firebase';
+import { resolveSessionUser, signOutUser } from './lib/firestoreService';
 import type { AuthSessionUser, UserRole } from './types';
 
 type ActiveRoute =
   | { view: 'customer' }
-  | { view: 'auth'; portal: UserRole; mode: 'login' | 'register' }
+  | { view: 'auth'; portal: UserRole; mode: AuthMode }
   | { view: 'shopkeeper' }
   | { view: 'admin' };
 
 export default function App() {
   const [user, setUser] = useState<AuthSessionUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [route, setRoute] = useState<ActiveRoute>({ view: 'customer' });
 
   useEffect(() => {
-    let active = true;
-    apiRequest<{ user: AuthSessionUser }>('/api/auth/me')
-      .then((res) => {
-        if (active && res?.user) {
-          setUser(res.user);
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!firebaseUser) {
+        setUser(null);
+        setAuthReady(true);
+        return;
+      }
+      try {
+        const resolved = await resolveSessionUser(firebaseUser);
+        if (resolved.status === 'inactive') {
+          await signOutUser();
+          setUser(null);
+        } else {
+          setUser(resolved);
+          setRoute((prev) => {
+            if (prev.view === 'auth') {
+              if (
+                prev.portal === 'customer' ||
+                resolved.role === prev.portal ||
+                (prev.portal === 'shopkeeper' && resolved.role === 'admin')
+              ) {
+                if (resolved.role === 'admin') return { view: 'admin' };
+                if (resolved.role === 'shopkeeper') return { view: 'shopkeeper' };
+                return { view: 'customer' };
+              }
+            }
+            return prev;
+          });
         }
-      })
-      .catch(() => {
-        // No active session cookie — stay signed out cleanly
-      });
-    return () => {
-      active = false;
-    };
+      } catch (err) {
+        console.error('Failed to resolve Firebase session:', err);
+        setUser(null);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return () => unsubscribe();
   }, []);
 
-  const handleLogout = () => {
-    void logoutSession();
-    setAuthToken(null);
+  const handleLogout = async () => {
+    try {
+      await signOutUser();
+    } catch {
+      // ignore sign-out errors
+    }
     setUser(null);
     setRoute({ view: 'customer' });
   };
@@ -44,12 +74,21 @@ export default function App() {
       setRoute({ view: 'customer' });
       return;
     }
-    if (user?.role === portal) {
+    if (user?.role === portal || (portal === 'shopkeeper' && user?.role === 'admin')) {
       setRoute({ view: portal });
       return;
     }
     setRoute({ view: 'auth', portal, mode: 'login' });
   };
+
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-slate-50 text-slate-600">
+        <Loader2 className="h-7 w-7 animate-spin text-emerald-700" />
+        <p className="text-sm font-medium">Loading FreshHarvest…</p>
+      </div>
+    );
+  }
 
   if (route.view === 'auth') {
     return (
@@ -118,7 +157,7 @@ export default function App() {
     <CustomerPortal
       user={user}
       onUserUpdated={(updated) => setUser(updated)}
-      onRequireAuth={(portal, mode = 'login') => setRoute({ view: 'auth', portal, mode })}
+      onRequireAuth={(portal, mode: AuthMode = 'login') => setRoute({ view: 'auth', portal, mode })}
       onLogout={handleLogout}
       onOpenPortal={openPortal}
     />
