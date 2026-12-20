@@ -69,9 +69,22 @@ function getResolvedProjectInfo(): { projectId: string; firestoreDatabaseId: str
   return { projectId, firestoreDatabaseId };
 }
 
+function stripWrappingQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function getAdminApp(): { app: App; firestoreDatabaseId: string; projectId: string } {
   const { projectId, firestoreDatabaseId } = getResolvedProjectInfo();
   if (!projectId) {
+    console.error('[FirebaseAdmin] Missing FIREBASE_PROJECT_ID (and fallback config projectId).');
     throw new Error('FIREBASE_PROJECT_ID is not configured on the server.');
   }
 
@@ -79,11 +92,15 @@ export function getAdminApp(): { app: App; firestoreDatabaseId: string; projectI
     return { app: getApp(), firestoreDatabaseId, projectId };
   }
 
-  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
-  const rawPrivateKey = process.env.FIREBASE_PRIVATE_KEY || '';
-  const privateKey = rawPrivateKey.replace(/\\n/g, '\n').trim();
+  const clientEmail = stripWrappingQuotes(process.env.FIREBASE_CLIENT_EMAIL || '');
+  const rawPrivateKey = stripWrappingQuotes(process.env.FIREBASE_PRIVATE_KEY || '');
+  const privateKey = rawPrivateKey.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n').trim();
 
   if (clientEmail && privateKey) {
+    if (!privateKey.includes('BEGIN PRIVATE KEY') || !privateKey.includes('END PRIVATE KEY')) {
+      console.error('[FirebaseAdmin] FIREBASE_PRIVATE_KEY is present but missing valid PEM boundaries.');
+      throw new Error('FIREBASE_PRIVATE_KEY is malformed.');
+    }
     // External runtime (e.g., Netlify Functions): authenticate via server-side env vars only
     const app = initializeApp({
       credential: cert({
@@ -94,6 +111,16 @@ export function getAdminApp(): { app: App; firestoreDatabaseId: string; projectI
       projectId,
     });
     return { app, firestoreDatabaseId, projectId };
+  }
+
+  const missingCredVars: string[] = [];
+  if (!clientEmail) missingCredVars.push('FIREBASE_CLIENT_EMAIL');
+  if (!rawPrivateKey) missingCredVars.push('FIREBASE_PRIVATE_KEY');
+
+  // On Netlify, Application Default Credentials are never present — fail clearly with 503-compatible error
+  if (process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    console.error('[FirebaseAdmin] Missing Netlify server credentials:', missingCredVars.join(', '));
+    throw new Error(`Missing required server environment variables: ${missingCredVars.join(', ')}.`);
   }
 
   // Google Cloud / AI Studio preview runtime: use Application Default Credentials (no key file)

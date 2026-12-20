@@ -29,11 +29,22 @@ export default async function handler(req: Request): Promise<Response> {
     return jsonResponse(400, { error: 'Invalid JSON request body.', code: 'INVALID_JSON' });
   }
 
-  const result = await handleCloudinaryPaymentProofUrl(
-    req.headers.get('authorization'),
-    parsedBody
-  );
-  return jsonResponse(result.status, result.body);
+  try {
+    const result = await handleCloudinaryPaymentProofUrl(
+      req.headers.get('authorization'),
+      parsedBody
+    );
+    return jsonResponse(result.status, result.body);
+  } catch (err) {
+    console.error(
+      '[Netlify:cloudinary-payment-proof-url] Unhandled error:',
+      err instanceof Error ? err.message : 'Unexpected server error'
+    );
+    return jsonResponse(500, {
+      error: 'Unable to retrieve secure payment proof URL right now. Please try again.',
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+  }
 }
 
 export const config = {

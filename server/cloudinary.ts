@@ -33,14 +33,39 @@ const PUBLIC_ID_REGEX = /^fresh-harvest\/(products|payment-qr)\/[a-zA-Z0-9_-]{4,
 const PROOF_PUBLIC_ID_REGEX = /^fresh-harvest\/payment-proofs\/[a-zA-Z0-9_-]{4,120}$/;
 const SAFE_DOC_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
+function getMissingCloudinaryEnvVars(): string[] {
+  const missing: string[] = [];
+  if (!(process.env.CLOUDINARY_CLOUD_NAME || '').trim()) missing.push('CLOUDINARY_CLOUD_NAME');
+  if (!(process.env.CLOUDINARY_API_KEY || '').trim()) missing.push('CLOUDINARY_API_KEY');
+  if (!(process.env.CLOUDINARY_API_SECRET || '').trim()) missing.push('CLOUDINARY_API_SECRET');
+  return missing;
+}
+
 function getCloudinaryConfig(): { cloudName: string; apiKey: string; apiSecret: string } | null {
-  const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
-  const apiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
-  const apiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
-  if (!cloudName || !apiKey || !apiSecret) {
+  const missing = getMissingCloudinaryEnvVars();
+  if (missing.length > 0) {
+    console.error('[Cloudinary] Missing server environment variables:', missing.join(', '));
     return null;
   }
-  return { cloudName, apiKey, apiSecret };
+  return {
+    cloudName: (process.env.CLOUDINARY_CLOUD_NAME || '').trim(),
+    apiKey: (process.env.CLOUDINARY_API_KEY || '').trim(),
+    apiSecret: (process.env.CLOUDINARY_API_SECRET || '').trim(),
+  };
+}
+
+function getSafeErrorInfo(err: unknown): { code: string; message: string } {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code: unknown }).code)
+      : '';
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  // Prevent accidental leakage of private keys, bearer tokens, or signatures in logs
+  const sanitized = rawMessage
+    .replace(/-----BEGIN[^-]*-----[\s\S]*?-----END[^-]*-----/g, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .slice(0, 300);
+  return { code, message: sanitized };
 }
 
 function signCloudinaryParams(params: Record<string, string | number>, apiSecret: string): string {
@@ -149,7 +174,9 @@ async function verifyAuthenticatedCaller(
   let decoded;
   try {
     decoded = await getAuth(app).verifyIdToken(token);
-  } catch {
+  } catch (err) {
+    const info = getSafeErrorInfo(err);
+    console.warn('[Cloudinary] Firebase ID token verification failed:', { code: info.code || 'unknown' });
     return {
       ok: false,
       result: {
@@ -501,150 +528,178 @@ export async function handleCloudinarySignPaymentProof(
   authHeader: string | null | undefined,
   rawBody: unknown
 ): Promise<ServerResult> {
-  const auth = await verifyAuthenticatedCaller(authHeader);
-  if (!auth.ok) return auth.result;
-
-  const cloud = getCloudinaryConfig();
-  if (!cloud) {
-    return {
-      status: 503,
-      body: {
-        error:
-          'Cloudinary is not configured on the server. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Netlify environment variables.',
-        code: 'CLOUDINARY_NOT_CONFIGURED',
-      },
-    };
-  }
-
-  const fileCheck = validateImageMetadata(rawBody);
-  if (!fileCheck.ok) return fileCheck.result;
-
-  const body = rawBody as { orderType?: unknown; orderInternalId?: unknown };
-  const orderType = typeof body.orderType === 'string' ? body.orderType.trim() : '';
-  const orderInternalId = typeof body.orderInternalId === 'string' ? body.orderInternalId.trim() : '';
-
-  if (orderType !== 'normal_order' && orderType !== 'pre_order_full') {
-    return {
-      status: 400,
-      body: { error: 'Invalid order type for payment proof upload.', code: 'INVALID_ORDER_TYPE' },
-    };
-  }
-
-  if (!SAFE_DOC_ID_REGEX.test(orderInternalId)) {
-    return {
-      status: 400,
-      body: { error: 'Invalid order ID for payment proof upload.', code: 'INVALID_ORDER_ID' },
-    };
-  }
-
-  const db = getNamedFirestore(auth.caller.app, auth.caller.firestoreDatabaseId);
-
   try {
-    // Reject shopkeepers from uploading customer payment proofs
-    const shopkeeperSnap = await db.collection('shopkeepers').doc(auth.caller.uid).get();
-    if (shopkeeperSnap.exists) {
+    const auth = await verifyAuthenticatedCaller(authHeader);
+    if (!auth.ok) return auth.result;
+
+    const cloud = getCloudinaryConfig();
+    if (!cloud) {
       return {
-        status: 403,
+        status: 503,
         body: {
-          error: 'Shopkeeper accounts are not allowed to upload customer payment proofs.',
-          code: 'FORBIDDEN_ROLE',
+          error:
+            'Cloudinary is not configured on the server. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Netlify environment variables.',
+          code: 'CLOUDINARY_NOT_CONFIGURED',
         },
       };
     }
 
-    const colName = orderType === 'normal_order' ? 'orders' : 'preOrders';
-    const orderSnap = await db.collection(colName).doc(orderInternalId).get();
-    if (!orderSnap.exists) {
-      return {
-        status: 404,
-        body: { error: 'Order record not found. Please refresh and try again.', code: 'ORDER_NOT_FOUND' },
-      };
-    }
+    const fileCheck = validateImageMetadata(rawBody);
+    if (!fileCheck.ok) return fileCheck.result;
 
-    const orderData = orderSnap.data() || {};
-    const ownerUid = typeof orderData.customerUid === 'string' ? orderData.customerUid : '';
-    if (!ownerUid || ownerUid !== auth.caller.uid) {
-      return {
-        status: 403,
-        body: {
-          error: 'You can only upload payment proof for your own orders.',
-          code: 'FORBIDDEN_OWNER',
-        },
-      };
-    }
+    const body = rawBody as { orderType?: unknown; orderInternalId?: unknown };
+    const orderType = typeof body.orderType === 'string' ? body.orderType.trim() : '';
+    const orderInternalId = typeof body.orderInternalId === 'string' ? body.orderInternalId.trim() : '';
 
-    const paymentMethod = typeof orderData.paymentMethod === 'string' ? orderData.paymentMethod : '';
-    if (paymentMethod === 'cod') {
+    if (orderType !== 'normal_order' && orderType !== 'pre_order_full') {
       return {
         status: 400,
+        body: { error: 'Invalid order type for payment proof upload.', code: 'INVALID_ORDER_TYPE' },
+      };
+    }
+
+    if (!SAFE_DOC_ID_REGEX.test(orderInternalId)) {
+      return {
+        status: 400,
+        body: { error: 'Invalid order ID for payment proof upload.', code: 'INVALID_ORDER_ID' },
+      };
+    }
+
+    try {
+      const db = getNamedFirestore(auth.caller.app, auth.caller.firestoreDatabaseId);
+
+      // Reject shopkeepers from uploading customer payment proofs
+      const shopkeeperSnap = await db.collection('shopkeepers').doc(auth.caller.uid).get();
+      if (shopkeeperSnap.exists) {
+        console.warn('[Cloudinary] Payment proof upload denied for shopkeeper role:', { uid: auth.caller.uid });
+        return {
+          status: 403,
+          body: {
+            error: 'Shopkeeper accounts are not allowed to upload customer payment proofs.',
+            code: 'FORBIDDEN_ROLE',
+          },
+        };
+      }
+
+      const colName = orderType === 'normal_order' ? 'orders' : 'preOrders';
+      const orderSnap = await db.collection(colName).doc(orderInternalId).get();
+      if (!orderSnap.exists) {
+        console.warn('[Cloudinary] Order not found during payment proof sign:', {
+          collection: colName,
+          orderInternalId,
+          uid: auth.caller.uid,
+        });
+        return {
+          status: 404,
+          body: { error: 'Order record not found. Please refresh and try again.', code: 'ORDER_NOT_FOUND' },
+        };
+      }
+
+      const orderData = orderSnap.data() || {};
+      const ownerUid = typeof orderData.customerUid === 'string' ? orderData.customerUid : '';
+      if (!ownerUid || ownerUid !== auth.caller.uid) {
+        console.warn('[Cloudinary] Payment proof upload denied: caller does not own order:', {
+          collection: colName,
+          orderInternalId,
+          uid: auth.caller.uid,
+        });
+        return {
+          status: 403,
+          body: {
+            error: 'You can only upload payment proof for your own orders.',
+            code: 'FORBIDDEN_OWNER',
+          },
+        };
+      }
+
+      const paymentMethod = typeof orderData.paymentMethod === 'string' ? orderData.paymentMethod : '';
+      if (paymentMethod === 'cod') {
+        return {
+          status: 400,
+          body: {
+            error: 'Cash on Delivery orders do not accept UPI payment proof uploads.',
+            code: 'INVALID_PAYMENT_METHOD',
+          },
+        };
+      }
+
+      if (orderData.paymentVerified === true) {
+        return {
+          status: 409,
+          body: {
+            error: 'Payment for this order is already verified.',
+            code: 'ALREADY_VERIFIED',
+          },
+        };
+      }
+
+      const statusField = orderType === 'normal_order' ? 'orderStatus' : 'preOrderStatus';
+      const currentStatus = typeof orderData[statusField] === 'string' ? orderData[statusField] : '';
+      if (currentStatus === 'Cancelled' || currentStatus === 'Delivered' || currentStatus === 'Completed') {
+        return {
+          status: 409,
+          body: {
+            error: `Payment proof cannot be uploaded when order status is ${currentStatus}.`,
+            code: 'INVALID_ORDER_STATUS',
+          },
+        };
+      }
+    } catch (err) {
+      const info = getSafeErrorInfo(err);
+      console.error('[Cloudinary] Order ownership check failed:', {
+        code: info.code,
+        message: info.message,
+        databaseId: auth.caller.firestoreDatabaseId || '(default)',
+      });
+      return {
+        status: 500,
         body: {
-          error: 'Cash on Delivery orders do not accept UPI payment proof uploads.',
-          code: 'INVALID_PAYMENT_METHOD',
+          error: 'Could not verify order ownership against Firestore. Please try again shortly.',
+          code: 'ORDER_CHECK_FAILED',
         },
       };
     }
 
-    if (orderData.paymentVerified === true) {
-      return {
-        status: 409,
-        body: {
-          error: 'Payment for this order is already verified.',
-          code: 'ALREADY_VERIFIED',
-        },
-      };
-    }
+    const publicIdLeaf = `prf_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    const timestamp = Math.floor(Date.now() / 1000);
 
-    const statusField = orderType === 'normal_order' ? 'orderStatus' : 'preOrderStatus';
-    const currentStatus = typeof orderData[statusField] === 'string' ? orderData[statusField] : '';
-    if (currentStatus === 'Cancelled' || currentStatus === 'Delivered' || currentStatus === 'Completed') {
-      return {
-        status: 409,
-        body: {
-          error: `Payment proof cannot be uploaded when order status is ${currentStatus}.`,
-          code: 'INVALID_ORDER_STATUS',
-        },
-      };
-    }
+    const paramsToSign: Record<string, string | number> = {
+      allowed_formats: ALLOWED_FORMATS_PARAM,
+      folder: PAYMENT_PROOFS_FOLDER,
+      public_id: publicIdLeaf,
+      timestamp,
+      type: 'authenticated',
+    };
+
+    const signature = signCloudinaryParams(paramsToSign, cloud.apiSecret);
+
+    return {
+      status: 200,
+      body: {
+        cloudName: cloud.cloudName,
+        apiKey: cloud.apiKey,
+        timestamp,
+        signature,
+        folder: PAYMENT_PROOFS_FOLDER,
+        publicId: publicIdLeaf,
+        fullPublicId: `${PAYMENT_PROOFS_FOLDER}/${publicIdLeaf}`,
+        type: 'authenticated',
+        resourceType: 'image',
+        allowedFormats: ALLOWED_FORMATS_PARAM,
+        maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
+      },
+    };
   } catch (err) {
-    console.error('[Cloudinary] Order ownership check failed:', err instanceof Error ? err.message : String(err));
+    const info = getSafeErrorInfo(err);
+    console.error('[Cloudinary] Unexpected error in sign-payment-proof:', info);
     return {
       status: 500,
       body: {
-        error: 'Could not verify order ownership against Firestore.',
-        code: 'ORDER_CHECK_FAILED',
+        error: 'Unable to authorize payment proof upload right now. Please try again.',
+        code: 'SIGN_PAYMENT_PROOF_FAILED',
       },
     };
   }
-
-  const publicIdLeaf = `prf_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
-  const timestamp = Math.floor(Date.now() / 1000);
-
-  const paramsToSign: Record<string, string | number> = {
-    allowed_formats: ALLOWED_FORMATS_PARAM,
-    folder: PAYMENT_PROOFS_FOLDER,
-    public_id: publicIdLeaf,
-    timestamp,
-    type: 'authenticated',
-  };
-
-  const signature = signCloudinaryParams(paramsToSign, cloud.apiSecret);
-
-  return {
-    status: 200,
-    body: {
-      cloudName: cloud.cloudName,
-      apiKey: cloud.apiKey,
-      timestamp,
-      signature,
-      folder: PAYMENT_PROOFS_FOLDER,
-      publicId: publicIdLeaf,
-      fullPublicId: `${PAYMENT_PROOFS_FOLDER}/${publicIdLeaf}`,
-      type: 'authenticated',
-      resourceType: 'image',
-      allowedFormats: ALLOWED_FORMATS_PARAM,
-      maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
-    },
-  };
 }
 
 /**
@@ -694,9 +749,8 @@ export async function handleCloudinaryPaymentProofUrl(
     };
   }
 
-  const db = getNamedFirestore(auth.caller.app, auth.caller.firestoreDatabaseId);
-
   try {
+    const db = getNamedFirestore(auth.caller.app, auth.caller.firestoreDatabaseId);
     const adminCheck = await isActiveAdminRecord(auth.caller);
     if (adminCheck.error) {
       console.error('[Cloudinary] Failed checking admins registry for proof view:', adminCheck.error);
@@ -805,7 +859,8 @@ export async function handleCloudinaryPaymentProofUrl(
       },
     };
   } catch (err) {
-    console.error('[Cloudinary] Failed generating signed proof URL:', err instanceof Error ? err.message : String(err));
+    const info = getSafeErrorInfo(err);
+    console.error('[Cloudinary] Failed generating signed proof URL:', info);
     return {
       status: 500,
       body: {
