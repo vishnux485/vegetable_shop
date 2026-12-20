@@ -6,6 +6,7 @@ import {
   Package,
   RefreshCw,
   ShieldCheck,
+  Truck,
   XCircle,
 } from 'lucide-react';
 
@@ -20,6 +21,7 @@ export const StatusText: React.FC<StatusTextProps> = ({ status }) => {
     s === 'approved' ||
     s === 'paid' ||
     s === 'completed' ||
+    s === 'delivered' ||
     s === 'confirmed' ||
     s === 'active' ||
     s === 'available' ||
@@ -36,7 +38,13 @@ export const StatusText: React.FC<StatusTextProps> = ({ status }) => {
       </span>
     );
   }
-  if (s === 'preparing' || s === 'ready for pickup' || s === 'refunded') {
+  if (
+    s === 'preparing' ||
+    s === 'processing' ||
+    s === 'ready for pickup' ||
+    s === 'ready for delivery' ||
+    s === 'refunded'
+  ) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 whitespace-nowrap">
         {s === 'refunded' ? (
@@ -44,6 +52,14 @@ export const StatusText: React.FC<StatusTextProps> = ({ status }) => {
         ) : (
           <Package className="h-3.5 w-3.5 shrink-0" />
         )}
+        <span>{status}</span>
+      </span>
+    );
+  }
+  if (s === 'out for delivery') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap">
+        <Truck className="h-3.5 w-3.5 shrink-0" />
         <span>{status}</span>
       </span>
     );

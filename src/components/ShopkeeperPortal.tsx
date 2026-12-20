@@ -16,7 +16,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { formatDate } from '../lib/api';
+import { formatDate, formatDateTime } from '../lib/api';
 import { extractFriendlyError } from '../lib/firebase';
 import {
   shopkeeperUpdateOrderStatus,
@@ -95,11 +95,17 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
   const catName = (catId: string) =>
     categories.find((c) => c.id === catId)?.category_name || 'Produce';
 
-  const updateOrderStatus = async (orderId: string, status: NormalOrderStatus) => {
-    setBusyId(orderId);
+  const updateOrderStatus = async (order: ShopkeeperOrder, status: NormalOrderStatus) => {
+    setBusyId(order.id);
     try {
-      await shopkeeperUpdateOrderStatus(orderId, status, user.shopkeeper_id || user.id);
-      showToast('ok', `Order updated to ${status}.`);
+      await shopkeeperUpdateOrderStatus({
+        orderId: order.id,
+        orderRef: order.order_id,
+        previousStatus: order.order_status,
+        status,
+        actor: user,
+      });
+      showToast('ok', `Order ${order.order_id} updated to ${status}.`);
     } catch (err) {
       showToast('err', extractFriendlyError(err, 'Could not update order.'));
     } finally {
@@ -107,11 +113,17 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
     }
   };
 
-  const updatePreOrderStatus = async (preId: string, status: PreOrderStatus) => {
-    setBusyId(preId);
+  const updatePreOrderStatus = async (pre: ShopkeeperPreOrder, status: PreOrderStatus) => {
+    setBusyId(pre.id);
     try {
-      await shopkeeperUpdatePreOrderStatus(preId, status, user.shopkeeper_id || user.id);
-      showToast('ok', `Pre-order updated to ${status}.`);
+      await shopkeeperUpdatePreOrderStatus({
+        preOrderId: pre.id,
+        orderRef: pre.pre_order_id,
+        previousStatus: pre.pre_order_status,
+        status,
+        actor: user,
+      });
+      showToast('ok', `Pre-order ${pre.pre_order_id} updated to ${status}.`);
     } catch (err) {
       showToast('err', extractFriendlyError(err, 'Could not update pre-order.'));
     } finally {
@@ -259,6 +271,12 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
           </div>
           <p className="mt-0.5 text-xs text-slate-500">
             {o.customer_mobile ? `${o.customer_mobile} · ` : ''}Ordered {formatDate(o.created_at)}
+            {o.status_updated_at ? (
+              <>
+                {' · '}Last updated {formatDateTime(o.status_updated_at)}
+                {o.status_updated_by_name ? ` by ${o.status_updated_by_name}` : ''}
+              </>
+            ) : null}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -314,50 +332,40 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
             <button
               type="button"
               disabled={busyId === o.id}
-              onClick={() => updateOrderStatus(o.id, 'Preparing')}
+              onClick={() => updateOrderStatus(o, 'Preparing')}
               className="rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
             >
               Start Preparation
             </button>
           )}
           {(o.order_status === 'Preparing' || o.order_status === 'Processing') && (
-            <>
-              <button
-                type="button"
-                disabled={busyId === o.id}
-                onClick={() => updateOrderStatus(o.id, 'Ready for Pickup')}
-                className="rounded-lg bg-sky-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
-              >
-                Mark Ready for Pickup
-              </button>
-              <button
-                type="button"
-                disabled={busyId === o.id}
-                onClick={() => updateOrderStatus(o.id, 'Ready for Delivery')}
-                className="rounded-lg border border-sky-700 px-3.5 py-2 text-xs font-semibold text-sky-800 hover:bg-sky-50 disabled:opacity-50"
-              >
-                Ready for Delivery
-              </button>
-            </>
+            <button
+              type="button"
+              disabled={busyId === o.id}
+              onClick={() => updateOrderStatus(o, 'Ready for Delivery')}
+              className="rounded-lg bg-sky-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
+            >
+              Mark Ready for Delivery
+            </button>
           )}
           {o.order_status === 'Ready for Delivery' && (
             <button
               type="button"
               disabled={busyId === o.id}
-              onClick={() => updateOrderStatus(o.id, 'Out for Delivery')}
+              onClick={() => updateOrderStatus(o, 'Out for Delivery')}
               className="rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
             >
               Mark Out for Delivery
             </button>
           )}
-          {(o.order_status === 'Ready for Pickup' || o.order_status === 'Out for Delivery') && (
+          {(o.order_status === 'Out for Delivery' || o.order_status === 'Ready for Pickup') && (
             <button
               type="button"
               disabled={busyId === o.id}
-              onClick={() => updateOrderStatus(o.id, o.order_status === 'Out for Delivery' ? 'Delivered' : 'Completed')}
+              onClick={() => updateOrderStatus(o, 'Delivered')}
               className="rounded-lg bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
             >
-              {o.order_status === 'Out for Delivery' ? 'Mark Delivered' : 'Confirm Handover (Complete)'}
+              Mark Delivered
             </button>
           )}
         </div>
@@ -382,6 +390,12 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
           <p className="mt-0.5 text-xs text-slate-500">
             {p.customer_mobile ? `${p.customer_mobile} · ` : ''}Pickup:{' '}
             <strong className="text-slate-900">{formatDate(p.expected_collection_date)}</strong>
+            {p.status_updated_at ? (
+              <>
+                {' · '}Last updated {formatDateTime(p.status_updated_at)}
+                {p.status_updated_by_name ? ` by ${p.status_updated_by_name}` : ''}
+              </>
+            ) : null}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -430,7 +444,7 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
             <button
               type="button"
               disabled={busyId === p.id}
-              onClick={() => updatePreOrderStatus(p.id, 'Preparing')}
+              onClick={() => updatePreOrderStatus(p, 'Preparing')}
               className="rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
             >
               Start Preparation
@@ -440,20 +454,30 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
             <button
               type="button"
               disabled={busyId === p.id}
-              onClick={() => updatePreOrderStatus(p.id, 'Ready for Pickup')}
+              onClick={() => updatePreOrderStatus(p, 'Ready for Delivery')}
               className="rounded-lg bg-sky-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-40"
             >
-              Mark Ready for Pickup
+              Mark Ready for Delivery
             </button>
           )}
-          {p.pre_order_status === 'Ready for Pickup' && (
+          {p.pre_order_status === 'Ready for Delivery' && (
             <button
               type="button"
               disabled={busyId === p.id}
-              onClick={() => updatePreOrderStatus(p.id, 'Completed')}
+              onClick={() => updatePreOrderStatus(p, 'Out for Delivery')}
+              className="rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
+            >
+              Mark Out for Delivery
+            </button>
+          )}
+          {(p.pre_order_status === 'Out for Delivery' || p.pre_order_status === 'Ready for Pickup') && (
+            <button
+              type="button"
+              disabled={busyId === p.id}
+              onClick={() => updatePreOrderStatus(p, 'Delivered')}
               className="rounded-lg bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-40"
             >
-              Confirm Handover (Complete)
+              Mark Delivered
             </button>
           )}
         </div>

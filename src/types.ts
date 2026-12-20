@@ -217,6 +217,10 @@ export interface Order {
   approved_by_admin_id?: string | null;
   approved_at?: string | null;
   processed_by_shopkeeper_id: string | null;
+  status_updated_at?: string;
+  status_updated_by_uid?: string;
+  status_updated_by_role?: UserRole;
+  status_updated_by_name?: string;
   created_at: string;
   updated_at: string;
 }
@@ -235,6 +239,10 @@ export interface ShopkeeperOrder {
   items: ShopkeeperOrderItem[];
   order_status: NormalOrderStatus;
   processed_by_shopkeeper_id: string | null;
+  status_updated_at?: string;
+  status_updated_by_uid?: string;
+  status_updated_by_role?: UserRole;
+  status_updated_by_name?: string;
   created_at: string;
   updated_at: string;
 }
@@ -295,6 +303,10 @@ export interface PreOrder {
   approved_by_admin_id?: string | null;
   approved_at?: string | null;
   processed_by_shopkeeper_id: string | null;
+  status_updated_at?: string;
+  status_updated_by_uid?: string;
+  status_updated_by_role?: UserRole;
+  status_updated_by_name?: string;
   created_at: string;
   updated_at: string;
 }
@@ -319,8 +331,25 @@ export interface ShopkeeperPreOrder {
   notes: string;
   pre_order_status: PreOrderStatus;
   processed_by_shopkeeper_id: string | null;
+  status_updated_at?: string;
+  status_updated_by_uid?: string;
+  status_updated_by_role?: UserRole;
+  status_updated_by_name?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface OrderStatusHistoryEntry {
+  id: string;
+  order_internal_id: string;
+  order_ref: string;
+  order_kind: 'normal' | 'preorder';
+  previous_status: string;
+  new_status: string;
+  updated_by_uid: string;
+  updated_by_role: UserRole;
+  updated_by_name: string;
+  timestamp: string;
 }
 
 export interface PaymentVerificationHistoryEntry {

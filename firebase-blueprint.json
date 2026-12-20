@@ -198,6 +198,10 @@
         "razorpayPaymentId": { "type": "string", "maxLength": 128 },
         "approvedByAdminId": { "type": "string", "maxLength": 128 },
         "processedByShopkeeperId": { "type": "string", "maxLength": 64 },
+        "statusUpdatedAt": { "type": "string", "format": "date-time" },
+        "statusUpdatedByUid": { "type": "string", "maxLength": 128 },
+        "statusUpdatedByRole": { "type": "string", "enum": ["admin", "shopkeeper", "customer"] },
+        "statusUpdatedByName": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -217,6 +221,10 @@
         "items": { "type": "array" },
         "orderStatus": { "type": "string" },
         "processedByShopkeeperId": { "type": "string", "maxLength": 64 },
+        "statusUpdatedAt": { "type": "string", "format": "date-time" },
+        "statusUpdatedByUid": { "type": "string", "maxLength": 128 },
+        "statusUpdatedByRole": { "type": "string", "enum": ["admin", "shopkeeper", "customer"] },
+        "statusUpdatedByName": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -249,6 +257,10 @@
         "paymentProofStatus": { "type": "string", "enum": ["submitted", "approved", "rejected"] },
         "preOrderStatus": { "type": "string" },
         "expectedCollectionDate": { "type": "string", "maxLength": 32 },
+        "statusUpdatedAt": { "type": "string", "format": "date-time" },
+        "statusUpdatedByUid": { "type": "string", "maxLength": 128 },
+        "statusUpdatedByRole": { "type": "string", "enum": ["admin", "shopkeeper", "customer"] },
+        "statusUpdatedByName": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -274,6 +286,10 @@
         "notes": { "type": "string", "maxLength": 500 },
         "preOrderStatus": { "type": "string" },
         "processedByShopkeeperId": { "type": "string", "maxLength": 64 },
+        "statusUpdatedAt": { "type": "string", "format": "date-time" },
+        "statusUpdatedByUid": { "type": "string", "maxLength": 128 },
+        "statusUpdatedByRole": { "type": "string", "enum": ["admin", "shopkeeper", "customer"] },
+        "statusUpdatedByName": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -407,6 +423,24 @@
         "variant": { "type": "integer" },
         "category": { "type": "integer" }
       }
+    },
+    "OrderStatusHistory": {
+      "title": "OrderStatusHistory",
+      "description": "Append-only immutable audit trail of every order and pre-order status change across Admin, Shopkeeper, and Customer actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "orderInternalId": { "type": "string", "maxLength": 128 },
+        "orderRef": { "type": "string", "maxLength": 64 },
+        "orderKind": { "type": "string", "enum": ["normal", "preorder"] },
+        "previousStatus": { "type": "string", "maxLength": 64 },
+        "newStatus": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByRole": { "type": "string", "enum": ["admin", "shopkeeper", "customer"] },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderInternalId", "orderRef", "orderKind", "previousStatus", "newStatus", "updatedByUid", "updatedByRole", "timestamp"]
     }
   },
   "firestore": {
@@ -419,10 +453,11 @@
     "/productVariants/{variantId}": { "schema": { "$ref": "#/entities/ProductVariant" }, "description": "Permanent sequential product pack-size variants (shopkeepers denied)." },
     "/shopkeeperProducts/{productId}": { "schema": { "$ref": "#/entities/ShopkeeperProduct" }, "description": "Strictly price-free product mirror for shopkeepers." },
     "/shopkeeperVariants/{variantId}": { "schema": { "$ref": "#/entities/ShopkeeperVariant" }, "description": "Strictly price-free variant mirror for shopkeepers." },
-    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Full customer orders with price snapshots (shopkeepers denied)." },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Full customer orders with price snapshots (shopkeepers cannot read)." },
     "/shopkeeperOrders/{orderId}": { "schema": { "$ref": "#/entities/ShopkeeperOrder" }, "description": "Strictly price-free confirmed order mirror for shopkeepers." },
-    "/preOrders/{preOrderId}": { "schema": { "$ref": "#/entities/PreOrder" }, "description": "Full pre-orders with payment amounts (shopkeepers denied)." },
+    "/preOrders/{preOrderId}": { "schema": { "$ref": "#/entities/PreOrder" }, "description": "Full pre-orders with payment amounts (shopkeepers cannot read)." },
     "/shopkeeperPreOrders/{preOrderId}": { "schema": { "$ref": "#/entities/ShopkeeperPreOrder" }, "description": "Strictly price-free verified pre-order mirror for shopkeepers." },
+    "/orderStatusHistory/{historyId}": { "schema": { "$ref": "#/entities/OrderStatusHistory" }, "description": "Immutable append-only order status transition log." },
     "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Payment records (admin and owning customer only)." },
     "/paymentTransactions/{txId}": { "schema": { "$ref": "#/entities/PaymentTransaction" }, "description": "Immutable payment audit trail (admin only)." },
     "/paymentVerifications/{submissionId}": { "schema": { "$ref": "#/entities/PaymentVerification" }, "description": "Manual UPI proof submissions (admin and owning customer only)." },

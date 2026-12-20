@@ -49,6 +49,7 @@ import type {
   NotificationItem,
   Order,
   OrderItem,
+  OrderStatusHistoryEntry,
   PaymentProofStatus,
   PaymentProviderMethod,
   PaymentRecord,
@@ -765,6 +766,13 @@ function mapOrder(id: string, d: Record<string, unknown>): Order {
     approved_by_admin_id: d.approvedByAdminId ? String(d.approvedByAdminId) : null,
     approved_at: d.approvedAt ? toIso(d.approvedAt) : null,
     processed_by_shopkeeper_id: d.processedByShopkeeperId ? String(d.processedByShopkeeperId) : null,
+    status_updated_at: d.statusUpdatedAt ? toIso(d.statusUpdatedAt) : undefined,
+    status_updated_by_uid: d.statusUpdatedByUid ? String(d.statusUpdatedByUid) : undefined,
+    status_updated_by_role:
+      d.statusUpdatedByRole === 'admin' || d.statusUpdatedByRole === 'shopkeeper' || d.statusUpdatedByRole === 'customer'
+        ? d.statusUpdatedByRole
+        : undefined,
+    status_updated_by_name: d.statusUpdatedByName ? String(d.statusUpdatedByName) : undefined,
     created_at: toIso(d.createdAt),
     updated_at: toIso(d.updatedAt),
   };
@@ -789,6 +797,13 @@ function mapShopkeeperOrder(id: string, d: Record<string, unknown>): ShopkeeperO
     })),
     order_status: (d.orderStatus as NormalOrderStatus) || 'Confirmed',
     processed_by_shopkeeper_id: d.processedByShopkeeperId ? String(d.processedByShopkeeperId) : null,
+    status_updated_at: d.statusUpdatedAt ? toIso(d.statusUpdatedAt) : undefined,
+    status_updated_by_uid: d.statusUpdatedByUid ? String(d.statusUpdatedByUid) : undefined,
+    status_updated_by_role:
+      d.statusUpdatedByRole === 'admin' || d.statusUpdatedByRole === 'shopkeeper' || d.statusUpdatedByRole === 'customer'
+        ? d.statusUpdatedByRole
+        : undefined,
+    status_updated_by_name: d.statusUpdatedByName ? String(d.statusUpdatedByName) : undefined,
     created_at: toIso(d.createdAt),
     updated_at: toIso(d.updatedAt),
   };
@@ -834,6 +849,13 @@ function mapPreOrder(id: string, d: Record<string, unknown>): PreOrder {
     approved_by_admin_id: d.approvedByAdminId ? String(d.approvedByAdminId) : null,
     approved_at: d.approvedAt ? toIso(d.approvedAt) : null,
     processed_by_shopkeeper_id: d.processedByShopkeeperId ? String(d.processedByShopkeeperId) : null,
+    status_updated_at: d.statusUpdatedAt ? toIso(d.statusUpdatedAt) : undefined,
+    status_updated_by_uid: d.statusUpdatedByUid ? String(d.statusUpdatedByUid) : undefined,
+    status_updated_by_role:
+      d.statusUpdatedByRole === 'admin' || d.statusUpdatedByRole === 'shopkeeper' || d.statusUpdatedByRole === 'customer'
+        ? d.statusUpdatedByRole
+        : undefined,
+    status_updated_by_name: d.statusUpdatedByName ? String(d.statusUpdatedByName) : undefined,
     created_at: toIso(d.createdAt),
     updated_at: toIso(d.updatedAt),
   };
@@ -856,9 +878,61 @@ function mapShopkeeperPreOrder(id: string, d: Record<string, unknown>): Shopkeep
     notes: String(d.notes || ''),
     pre_order_status: (d.preOrderStatus as PreOrderStatus) || 'Confirmed',
     processed_by_shopkeeper_id: d.processedByShopkeeperId ? String(d.processedByShopkeeperId) : null,
+    status_updated_at: d.statusUpdatedAt ? toIso(d.statusUpdatedAt) : undefined,
+    status_updated_by_uid: d.statusUpdatedByUid ? String(d.statusUpdatedByUid) : undefined,
+    status_updated_by_role:
+      d.statusUpdatedByRole === 'admin' || d.statusUpdatedByRole === 'shopkeeper' || d.statusUpdatedByRole === 'customer'
+        ? d.statusUpdatedByRole
+        : undefined,
+    status_updated_by_name: d.statusUpdatedByName ? String(d.statusUpdatedByName) : undefined,
     created_at: toIso(d.createdAt),
     updated_at: toIso(d.updatedAt),
   };
+}
+
+function mapOrderStatusHistory(id: string, d: Record<string, unknown>): OrderStatusHistoryEntry {
+  const roleRaw = String(d.updatedByRole || 'admin');
+  const updatedByRole: UserRole =
+    roleRaw === 'shopkeeper' || roleRaw === 'customer' ? roleRaw : 'admin';
+  return {
+    id,
+    order_internal_id: String(d.orderInternalId || ''),
+    order_ref: String(d.orderRef || ''),
+    order_kind: d.orderKind === 'preorder' ? 'preorder' : 'normal',
+    previous_status: String(d.previousStatus || ''),
+    new_status: String(d.newStatus || ''),
+    updated_by_uid: String(d.updatedByUid || ''),
+    updated_by_role: updatedByRole,
+    updated_by_name: String(d.updatedByName || ''),
+    timestamp: toIso(d.timestamp),
+  };
+}
+
+function appendOrderStatusHistory(
+  batch: ReturnType<typeof writeBatch>,
+  entry: {
+    orderInternalId: string;
+    orderRef: string;
+    orderKind: 'normal' | 'preorder';
+    previousStatus: string;
+    newStatus: string;
+    actor: AuthSessionUser;
+    role: UserRole;
+  }
+): void {
+  const histId = makeDocId('osh');
+  batch.set(doc(db, 'orderStatusHistory', histId), {
+    id: histId,
+    orderInternalId: entry.orderInternalId,
+    orderRef: entry.orderRef.slice(0, 64),
+    orderKind: entry.orderKind,
+    previousStatus: entry.previousStatus.slice(0, 64),
+    newStatus: entry.newStatus.slice(0, 64),
+    updatedByUid: entry.actor.id,
+    updatedByRole: entry.role,
+    updatedByName: (entry.actor.full_name || entry.actor.email || entry.role).slice(0, 120),
+    timestamp: serverTimestamp(),
+  });
 }
 
 function mapPayment(id: string, d: Record<string, unknown>): PaymentRecord {
@@ -1137,8 +1211,22 @@ export async function createCustomerOrder(input: {
     orderStatus,
     razorpayOrderId: '',
     razorpayPaymentId: '',
+    statusUpdatedAt: serverTimestamp(),
+    statusUpdatedByUid: input.user.id,
+    statusUpdatedByRole: 'customer',
+    statusUpdatedByName: input.user.full_name.slice(0, 120),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
+  });
+
+  appendOrderStatusHistory(batch, {
+    orderInternalId: docId,
+    orderRef,
+    orderKind: 'normal',
+    previousStatus: '',
+    newStatus: orderStatus,
+    actor: input.user,
+    role: 'customer',
   });
 
   batch.set(doc(db, 'payments', paymentDocId), {
@@ -1269,8 +1357,22 @@ export async function createCustomerPreOrder(input: {
     notes: (input.notes || '').slice(0, 500),
     razorpayOrderId: '',
     razorpayPaymentId: '',
+    statusUpdatedAt: serverTimestamp(),
+    statusUpdatedByUid: input.user.id,
+    statusUpdatedByRole: 'customer',
+    statusUpdatedByName: input.user.full_name.slice(0, 120),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
+  });
+
+  appendOrderStatusHistory(batch, {
+    orderInternalId: docId,
+    orderRef: reqRef,
+    orderKind: 'preorder',
+    previousStatus: '',
+    newStatus: 'Awaiting Payment',
+    actor: input.user,
+    role: 'customer',
   });
 
   const payId = makeDocId('pay');
@@ -1680,35 +1782,81 @@ export async function shopkeeperUpdateVariantStock(input: {
   }
 }
 
-export async function shopkeeperUpdateOrderStatus(
-  orderId: string,
-  status: NormalOrderStatus,
-  shopkeeperId: string
-): Promise<void> {
+export async function shopkeeperUpdateOrderStatus(input: {
+  orderId: string;
+  orderRef: string;
+  previousStatus: string;
+  status: NormalOrderStatus;
+  actor: AuthSessionUser;
+}): Promise<void> {
+  const actorName = (input.actor.full_name || input.actor.email || 'Shopkeeper').slice(0, 120);
+  const shopkeeperCode = input.actor.shopkeeper_id || input.actor.id;
+  const operationalPatch = {
+    orderStatus: input.status,
+    statusUpdatedAt: serverTimestamp(),
+    statusUpdatedByUid: input.actor.id,
+    statusUpdatedByRole: 'shopkeeper' as const,
+    statusUpdatedByName: actorName,
+    processedByShopkeeperId: shopkeeperCode,
+    updatedAt: serverTimestamp(),
+  };
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'orders', input.orderId), operationalPatch);
+  batch.update(doc(db, 'shopkeeperOrders', input.orderId), operationalPatch);
+  appendOrderStatusHistory(batch, {
+    orderInternalId: input.orderId,
+    orderRef: input.orderRef,
+    orderKind: 'normal',
+    previousStatus: input.previousStatus,
+    newStatus: input.status,
+    actor: input.actor,
+    role: 'shopkeeper',
+  });
+
   try {
-    await updateDoc(doc(db, 'shopkeeperOrders', orderId), {
-      orderStatus: status,
-      processedByShopkeeperId: shopkeeperId,
-      updatedAt: serverTimestamp(),
-    });
+    await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `shopkeeperOrders/${orderId}`);
+    handleFirestoreError(err, OperationType.UPDATE, `orders/${input.orderId}`);
   }
 }
 
-export async function shopkeeperUpdatePreOrderStatus(
-  preOrderId: string,
-  status: PreOrderStatus,
-  shopkeeperId: string
-): Promise<void> {
+export async function shopkeeperUpdatePreOrderStatus(input: {
+  preOrderId: string;
+  orderRef: string;
+  previousStatus: string;
+  status: PreOrderStatus;
+  actor: AuthSessionUser;
+}): Promise<void> {
+  const actorName = (input.actor.full_name || input.actor.email || 'Shopkeeper').slice(0, 120);
+  const shopkeeperCode = input.actor.shopkeeper_id || input.actor.id;
+  const operationalPatch = {
+    preOrderStatus: input.status,
+    statusUpdatedAt: serverTimestamp(),
+    statusUpdatedByUid: input.actor.id,
+    statusUpdatedByRole: 'shopkeeper' as const,
+    statusUpdatedByName: actorName,
+    processedByShopkeeperId: shopkeeperCode,
+    updatedAt: serverTimestamp(),
+  };
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'preOrders', input.preOrderId), operationalPatch);
+  batch.update(doc(db, 'shopkeeperPreOrders', input.preOrderId), operationalPatch);
+  appendOrderStatusHistory(batch, {
+    orderInternalId: input.preOrderId,
+    orderRef: input.orderRef,
+    orderKind: 'preorder',
+    previousStatus: input.previousStatus,
+    newStatus: input.status,
+    actor: input.actor,
+    role: 'shopkeeper',
+  });
+
   try {
-    await updateDoc(doc(db, 'shopkeeperPreOrders', preOrderId), {
-      preOrderStatus: status,
-      processedByShopkeeperId: shopkeeperId,
-      updatedAt: serverTimestamp(),
-    });
+    await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `shopkeeperPreOrders/${preOrderId}`);
+    handleFirestoreError(err, OperationType.UPDATE, `preOrders/${input.preOrderId}`);
   }
 }
 
@@ -1729,6 +1877,52 @@ export interface AdminDataSnapshot {
   settings: StoreSettings;
   upiSettings: ManualUpiSettings;
   productSales: { product_name: string; unit: string; normal_qty: number; preorder_qty: number; revenue: number; cost: number; profit: number }[];
+}
+
+export function subscribeAdminOrdersAndHistory(callbacks: {
+  onOrders: (orders: Order[]) => void;
+  onPreOrders: (preOrders: PreOrder[]) => void;
+  onHistory: (history: OrderStatusHistoryEntry[]) => void;
+  onError?: (err: Error) => void;
+}): Unsubscribe {
+  const unsubOrders = onSnapshot(
+    query(collection(db, 'orders'), limit(300)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapOrder(d.id, d.data()))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      callbacks.onOrders(list);
+    },
+    (err) => callbacks.onError?.(new Error(extractFriendlyError(err)))
+  );
+
+  const unsubPre = onSnapshot(
+    query(collection(db, 'preOrders'), limit(300)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapPreOrder(d.id, d.data()))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      callbacks.onPreOrders(list);
+    },
+    (err) => callbacks.onError?.(new Error(extractFriendlyError(err)))
+  );
+
+  const unsubHistory = onSnapshot(
+    query(collection(db, 'orderStatusHistory'), limit(500)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapOrderStatusHistory(d.id, d.data()))
+        .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      callbacks.onHistory(list);
+    },
+    (err) => callbacks.onError?.(new Error(extractFriendlyError(err)))
+  );
+
+  return () => {
+    unsubOrders();
+    unsubPre();
+    unsubHistory();
+  };
 }
 
 export async function fetchAdminSnapshot(): Promise<AdminDataSnapshot> {
@@ -2315,6 +2509,10 @@ export async function adminApprovePaymentAndConfirmOrder(
       orderStatus: 'Confirmed',
       approvedByAdminId: admin.id,
       approvedAt: nowIso,
+      statusUpdatedAt: serverTimestamp(),
+      statusUpdatedByUid: admin.id,
+      statusUpdatedByRole: 'admin',
+      statusUpdatedByName: admin.full_name.slice(0, 120),
       updatedAt: serverTimestamp(),
     });
 
@@ -2339,8 +2537,22 @@ export async function adminApprovePaymentAndConfirmOrder(
       items: safeItems,
       orderStatus: 'Confirmed',
       processedByShopkeeperId: null,
+      statusUpdatedAt: serverTimestamp(),
+      statusUpdatedByUid: admin.id,
+      statusUpdatedByRole: 'admin',
+      statusUpdatedByName: admin.full_name.slice(0, 120),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+
+    appendOrderStatusHistory(batch, {
+      orderInternalId: submission.order_internal_id,
+      orderRef: String(od.orderId || submission.order_ref),
+      orderKind: 'normal',
+      previousStatus: String(od.orderStatus || 'Payment Verification Pending'),
+      newStatus: 'Confirmed',
+      actor: admin,
+      role: 'admin',
     });
 
     const nCust = makeDocId('ntf');
@@ -2370,6 +2582,10 @@ export async function adminApprovePaymentAndConfirmOrder(
       preOrderStatus: 'Confirmed',
       approvedByAdminId: admin.id,
       approvedAt: nowIso,
+      statusUpdatedAt: serverTimestamp(),
+      statusUpdatedByUid: admin.id,
+      statusUpdatedByRole: 'admin',
+      statusUpdatedByName: admin.full_name.slice(0, 120),
       updatedAt: serverTimestamp(),
     });
 
@@ -2390,8 +2606,22 @@ export async function adminApprovePaymentAndConfirmOrder(
       notes: String(pd.notes || ''),
       preOrderStatus: 'Confirmed',
       processedByShopkeeperId: null,
+      statusUpdatedAt: serverTimestamp(),
+      statusUpdatedByUid: admin.id,
+      statusUpdatedByRole: 'admin',
+      statusUpdatedByName: admin.full_name.slice(0, 120),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+
+    appendOrderStatusHistory(batch, {
+      orderInternalId: submission.order_internal_id,
+      orderRef: preOrderCode,
+      orderKind: 'preorder',
+      previousStatus: String(pd.preOrderStatus || 'Payment Verification Pending'),
+      newStatus: 'Confirmed',
+      actor: admin,
+      role: 'admin',
     });
   }
 
@@ -2486,7 +2716,21 @@ export async function adminRejectPayment(
     paymentVerified: false,
     [statusField]: 'Payment Rejected',
     paymentRejectionReason: reason.trim().slice(0, 500),
+    statusUpdatedAt: serverTimestamp(),
+    statusUpdatedByUid: admin.id,
+    statusUpdatedByRole: 'admin',
+    statusUpdatedByName: admin.full_name.slice(0, 120),
     updatedAt: serverTimestamp(),
+  });
+
+  appendOrderStatusHistory(batch, {
+    orderInternalId: submission.order_internal_id,
+    orderRef: submission.order_ref,
+    orderKind: submission.order_type === 'normal_order' ? 'normal' : 'preorder',
+    previousStatus: 'Payment Verification Pending',
+    newStatus: 'Payment Rejected',
+    actor: admin,
+    role: 'admin',
   });
 
   await batch.commit();
@@ -2515,10 +2759,21 @@ export async function adminUpdateOrder(
       ? false
       : ['Paid', 'Approved', 'Successful'].includes(nextPaymentStatus) || order.payment_verified;
 
+  const statusChanged = nextOrderStatus !== order.order_status;
+  const statusAudit = statusChanged
+    ? {
+        statusUpdatedAt: serverTimestamp(),
+        statusUpdatedByUid: admin.id,
+        statusUpdatedByRole: 'admin' as const,
+        statusUpdatedByName: admin.full_name.slice(0, 120),
+      }
+    : {};
+
   batch.update(doc(db, 'orders', order.id), {
     orderStatus: nextOrderStatus,
     paymentStatus: nextPaymentStatus,
     paymentVerified: verified,
+    ...statusAudit,
     updatedAt: serverTimestamp(),
   });
 
@@ -2541,6 +2796,7 @@ export async function adminUpdateOrder(
     if (skSnap.exists()) {
       batch.update(skRef, {
         orderStatus: nextOrderStatus,
+        ...statusAudit,
         updatedAt: serverTimestamp(),
       });
     } else if (nextOrderStatus !== 'Cancelled') {
@@ -2561,10 +2817,26 @@ export async function adminUpdateOrder(
         })),
         orderStatus: nextOrderStatus,
         processedByShopkeeperId: order.processed_by_shopkeeper_id || null,
+        statusUpdatedAt: serverTimestamp(),
+        statusUpdatedByUid: admin.id,
+        statusUpdatedByRole: 'admin',
+        statusUpdatedByName: admin.full_name.slice(0, 120),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
+  }
+
+  if (statusChanged) {
+    appendOrderStatusHistory(batch, {
+      orderInternalId: order.id,
+      orderRef: order.order_id || order.id,
+      orderKind: 'normal',
+      previousStatus: order.order_status,
+      newStatus: nextOrderStatus,
+      actor: admin,
+      role: 'admin',
+    });
   }
 
   if (nextPaymentStatus !== order.payment_status) {
@@ -2611,10 +2883,21 @@ export async function adminUpdatePreOrder(
       ? false
       : ['Paid', 'Approved', 'Successful'].includes(nextPaymentStatus) || preOrder.payment_verified;
 
+  const statusChanged = nextStatus !== preOrder.pre_order_status;
+  const statusAudit = statusChanged
+    ? {
+        statusUpdatedAt: serverTimestamp(),
+        statusUpdatedByUid: admin.id,
+        statusUpdatedByRole: 'admin' as const,
+        statusUpdatedByName: admin.full_name.slice(0, 120),
+      }
+    : {};
+
   const patch: Record<string, unknown> = {
     preOrderStatus: nextStatus,
     paymentStatus: nextPaymentStatus,
     paymentVerified: verified,
+    ...statusAudit,
     updatedAt: serverTimestamp(),
   };
   if (updates.expected_collection_date !== undefined) {
@@ -2627,12 +2910,25 @@ export async function adminUpdatePreOrder(
   if (skSnap.exists()) {
     const skPatch: Record<string, unknown> = {
       preOrderStatus: nextStatus,
+      ...statusAudit,
       updatedAt: serverTimestamp(),
     };
     if (updates.expected_collection_date !== undefined) {
       skPatch.expectedCollectionDate = updates.expected_collection_date;
     }
     batch.update(skRef, skPatch);
+  }
+
+  if (statusChanged) {
+    appendOrderStatusHistory(batch, {
+      orderInternalId: preOrder.id,
+      orderRef: preOrder.pre_order_id || preOrder.request_ref || preOrder.id,
+      orderKind: 'preorder',
+      previousStatus: preOrder.pre_order_status,
+      newStatus: nextStatus,
+      actor: admin,
+      role: 'admin',
+    });
   }
 
   if (nextPaymentStatus !== preOrder.payment_status) {

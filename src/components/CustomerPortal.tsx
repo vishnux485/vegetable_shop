@@ -62,7 +62,38 @@ interface CustomerPortalProps {
   onOpenPortal: (portal: UserRole) => void;
 }
 
-const ORDER_STEPS = ['Confirmed', 'Preparing', 'Ready for Pickup', 'Completed'];
+const ORDER_STEPS = [
+  'Pending',
+  'Confirmed',
+  'Preparing',
+  'Ready for Delivery',
+  'Out for Delivery',
+  'Delivered',
+];
+
+function getOrderStepIndex(status: string): number {
+  switch (status) {
+    case 'Pending':
+    case 'Awaiting Payment':
+    case 'Payment Verification Pending':
+      return 0;
+    case 'Confirmed':
+      return 1;
+    case 'Preparing':
+    case 'Processing':
+      return 2;
+    case 'Ready for Delivery':
+    case 'Ready for Pickup':
+      return 3;
+    case 'Out for Delivery':
+      return 4;
+    case 'Delivered':
+    case 'Completed':
+      return 5;
+    default:
+      return -1;
+  }
+}
 
 export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   user,
@@ -1146,7 +1177,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             ) : (
               <div className="mt-8 space-y-5">
                 {myOrders.map((ord) => {
-                  const stageIdx = ORDER_STEPS.indexOf(ord.order_status);
+                  const stageIdx = getOrderStepIndex(ord.order_status);
                   const isRejected =
                     ord.payment_status === 'Rejected' || ord.order_status === 'Payment Rejected';
                   const needsProof =
@@ -1182,6 +1213,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             />
                             <StatusText status={ord.order_status} />
                           </div>
+                          {(ord.status_updated_at || ord.updated_at) && (
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Last updated {formatDateTime(ord.status_updated_at || ord.updated_at)}
+                              {ord.status_updated_by_role === 'shopkeeper'
+                                ? ' · by Shopkeeper'
+                                : ord.status_updated_by_role === 'admin'
+                                ? ' · by Admin'
+                                : ''}
+                            </p>
+                          )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2.5">
                           <span className="font-display text-xl font-bold text-slate-900 tabular-nums">
@@ -1323,8 +1364,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                         </table>
                       </div>
 
-                      {stageIdx >= 0 && ord.payment_verified && (
-                        <div className="mt-5 grid grid-cols-4 gap-2 border-t border-slate-100 pt-4">
+                      {stageIdx >= 0 && (
+                        <div className="mt-5 grid grid-cols-3 gap-2 border-t border-slate-100 pt-4 sm:grid-cols-6">
                           {ORDER_STEPS.map((step, i) => (
                             <div key={step} className="text-center">
                               <div
@@ -1333,7 +1374,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                                 }`}
                               />
                               <span
-                                className={`text-[11px] ${
+                                className={`text-[11px] leading-tight ${
                                   i <= stageIdx ? 'font-semibold text-emerald-800' : 'text-slate-400'
                                 }`}
                               >
@@ -1371,7 +1412,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             ) : (
               <div className="mt-8 space-y-5">
                 {myPreOrders.map((pre) => {
-                  const stageIdx = ORDER_STEPS.indexOf(pre.pre_order_status);
+                  const stageIdx = getOrderStepIndex(pre.pre_order_status);
                   const isRejected =
                     pre.payment_status === 'Rejected' || pre.pre_order_status === 'Payment Rejected';
                   const needsManualProof =
@@ -1417,6 +1458,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             />
                             <StatusText status={pre.pre_order_status} />
                           </div>
+                          {(pre.status_updated_at || pre.updated_at) && (
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Last updated {formatDateTime(pre.status_updated_at || pre.updated_at)}
+                              {pre.status_updated_by_role === 'shopkeeper'
+                                ? ' · by Shopkeeper'
+                                : pre.status_updated_by_role === 'admin'
+                                ? ' · by Admin'
+                                : ''}
+                            </p>
+                          )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2.5">
                           <div className="text-right">
@@ -1568,7 +1619,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       </div>
 
                       {stageIdx >= 0 && pre.payment_verified && (
-                        <div className="mt-5 grid grid-cols-4 gap-2 border-t border-slate-100 pt-4">
+                        <div className="mt-5 grid grid-cols-3 gap-2 border-t border-slate-100 pt-4 sm:grid-cols-6">
                           {ORDER_STEPS.map((step, i) => (
                             <div key={step} className="text-center">
                               <div
@@ -1577,7 +1628,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                                 }`}
                               />
                               <span
-                                className={`text-[11px] ${
+                                className={`text-[11px] leading-tight ${
                                   i <= stageIdx ? 'font-semibold text-emerald-900' : 'text-slate-400'
                                 }`}
                               >

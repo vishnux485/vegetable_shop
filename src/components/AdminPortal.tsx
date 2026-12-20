@@ -10,6 +10,7 @@ import {
   Download,
   Eye,
   FolderKanban,
+  History,
   Layers,
   LayoutDashboard,
   Leaf,
@@ -59,6 +60,7 @@ import {
   adminUpdateVariant,
   ensureCountersInitialized,
   fetchAdminSnapshot,
+  subscribeAdminOrdersAndHistory,
 } from '../lib/firestoreService';
 import {
   deleteCloudinaryImage,
@@ -77,6 +79,7 @@ import type {
   ManualUpiSettings,
   NormalOrderStatus,
   Order,
+  OrderStatusHistoryEntry,
   PaymentRecord,
   PaymentTransactionRecord,
   PaymentVerificationSubmission,
@@ -157,6 +160,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   const [logs, setLogs] = useState<InventoryLog[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [preOrders, setPreOrders] = useState<PreOrder[]>([]);
+  const [orderHistory, setOrderHistory] = useState<OrderStatusHistoryEntry[]>([]);
+  const [historyTarget, setHistoryTarget] = useState<{
+    id: string;
+    ref: string;
+    kind: 'normal' | 'preorder';
+    currentStatus: string;
+  } | null>(null);
   const [customers, setCustomers] = useState<AdminCustomerRow[]>([]);
   const [shopkeepers, setShopkeepers] = useState<ShopkeeperRecord[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
@@ -424,6 +434,67 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Real-time Firestore listeners so Shopkeeper & Customer status changes appear live without refresh
+  useEffect(() => {
+    const unsub = subscribeAdminOrdersAndHistory({
+      onOrders: (liveOrders) => {
+        setOrders(liveOrders);
+        setDashboard((prev) =>
+          prev
+            ? {
+                ...prev,
+                recent_orders: liveOrders.slice(0, 6),
+                metrics: {
+                  ...prev.metrics,
+                  total_normal_orders: liveOrders.length,
+                  pending_orders: liveOrders.filter(
+                    (o) => !['Completed', 'Delivered', 'Cancelled'].includes(o.order_status)
+                  ).length,
+                  completed_orders: liveOrders.filter(
+                    (o) => o.order_status === 'Completed' || o.order_status === 'Delivered'
+                  ).length,
+                },
+              }
+            : prev
+        );
+      },
+      onPreOrders: (livePreOrders) => {
+        setPreOrders(livePreOrders);
+        setDashboard((prev) =>
+          prev
+            ? {
+                ...prev,
+                recent_preorders: livePreOrders.slice(0, 6),
+                metrics: {
+                  ...prev.metrics,
+                  total_pre_orders: livePreOrders.length,
+                },
+              }
+            : prev
+        );
+      },
+      onHistory: setOrderHistory,
+      onError: (err) => {
+        console.warn('[FreshHarvest Admin] Live order sync error:', err.message);
+      },
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!historyTarget) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [historyTarget]);
+
+  const selectedHistoryEntries = useMemo(() => {
+    if (!historyTarget) return [];
+    return orderHistory.filter((h) => h.order_internal_id === historyTarget.id);
+  }, [orderHistory, historyTarget]);
 
   const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c.category_name])), [categories]);
 
@@ -1788,14 +1859,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   >
                     <option value="all">All Statuses</option>
                     {[
+                      'Pending',
                       'Awaiting Payment',
                       'Payment Verification Pending',
                       'Payment Rejected',
                       'Confirmed',
                       'Preparing',
-                      'Ready for Pickup',
-                      'Completed',
-                      'Payment Failed',
+                      'Ready for Delivery',
+                      'Out for Delivery',
+                      'Delivered',
                       'Cancelled',
                     ].map((s) => (
                       <option key={s} value={s}>{s}</option>
@@ -1813,12 +1885,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                       <th className="px-4 py-3 text-right">Amount</th>
                       <th className="px-4 py-3">Payment</th>
                       <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Last Updated</th>
                       <th className="px-4 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredOrders.length === 0 ? (
-                      <tr><td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">No normal orders found.</td></tr>
+                      <tr><td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500">No normal orders found.</td></tr>
                     ) : (
                       filteredOrders.map((o) => (
                         <tr key={o.id}>
@@ -1838,7 +1911,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                           <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(o.total_amount)}</td>
                           <td className="px-4 py-3"><StatusText status={o.payment_status} /></td>
                           <td className="px-4 py-3"><StatusText status={o.order_status} /></td>
+                          <td className="px-4 py-3 text-xs whitespace-nowrap">
+                            <p className="text-slate-700">{formatDateTime(o.status_updated_at || o.updated_at)}</p>
+                            {o.status_updated_by_role && (
+                              <p className="text-[11px] text-slate-500 capitalize">
+                                {o.status_updated_by_name ? `${o.status_updated_by_name} (${o.status_updated_by_role})` : o.status_updated_by_role}
+                              </p>
+                            )}
+                          </td>
                           <td className="px-4 py-3 text-right text-xs whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setHistoryTarget({
+                                  id: o.id,
+                                  ref: o.order_id || o.id,
+                                  kind: 'normal',
+                                  currentStatus: o.order_status,
+                                })
+                              }
+                              className="mr-2 inline-flex items-center gap-1 font-medium text-slate-700 hover:underline"
+                            >
+                              <History className="h-3.5 w-3.5" />
+                              History
+                            </button>
                             {o.order_status === 'Pending' && o.payment_method === 'cod' && (
                               <button
                                 type="button"
@@ -1909,12 +2005,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                         <th className="px-4 py-3 text-right">Full Amount</th>
                         <th className="px-4 py-3">Payment</th>
                         <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3">Last Updated</th>
                         <th className="px-4 py-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {preOrders.length === 0 ? (
-                        <tr><td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500">No pre-orders yet.</td></tr>
+                        <tr><td colSpan={9} className="px-4 py-10 text-center text-sm text-slate-500">No pre-orders yet.</td></tr>
                       ) : (
                         preOrders.map((p) => (
                           <tr key={p.id}>
@@ -1942,7 +2039,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                             <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(p.total_amount)}</td>
                             <td className="px-4 py-3"><StatusText status={p.payment_verified ? 'Verified' : p.payment_status} /></td>
                             <td className="px-4 py-3"><StatusText status={p.pre_order_status} /></td>
-                            <td className="px-4 py-3 text-right text-xs">
+                            <td className="px-4 py-3 text-xs whitespace-nowrap">
+                              <p className="text-slate-700">{formatDateTime(p.status_updated_at || p.updated_at)}</p>
+                              {p.status_updated_by_role && (
+                                <p className="text-[11px] text-slate-500 capitalize">
+                                  {p.status_updated_by_name ? `${p.status_updated_by_name} (${p.status_updated_by_role})` : p.status_updated_by_role}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-right text-xs whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setHistoryTarget({
+                                    id: p.id,
+                                    ref: p.pre_order_id || p.request_ref || p.id,
+                                    kind: 'preorder',
+                                    currentStatus: p.pre_order_status,
+                                  })
+                                }
+                                className="mr-2 inline-flex items-center gap-1 font-medium text-slate-700 hover:underline"
+                              >
+                                <History className="h-3.5 w-3.5" />
+                                History
+                              </button>
                               {p.pre_order_status !== 'Completed' && p.pre_order_status !== 'Delivered' && p.pre_order_status !== 'Cancelled' && (
                                 <button type="button" onClick={() => preOrderAction(p, { action: 'cancel' })} className="mr-2 font-medium text-rose-700 hover:underline">
                                   Cancel
@@ -3113,6 +3233,92 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                 />
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {historyTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-xs sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Order Status History"
+          onClick={() => setHistoryTarget(null)}
+        >
+          <div
+            className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Order Status History
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  <span className="font-mono font-semibold text-slate-800">{historyTarget.ref}</span>
+                  {' · '}
+                  {historyTarget.kind === 'preorder' ? 'Pre-Order' : 'Normal Order'}
+                  {' · '}Current: <strong className="text-emerald-800">{historyTarget.currentStatus}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryTarget(null)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                aria-label="Close history modal"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="modal-scroll-area flex-1 px-5 py-4 sm:px-6">
+              {selectedHistoryEntries.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-10 text-center text-xs text-slate-500">
+                  No status history entries recorded for this order yet. Future updates from Admin or Shopkeeper will appear here automatically.
+                </div>
+              ) : (
+                <ol className="space-y-3">
+                  {selectedHistoryEntries.map((entry) => (
+                    <li
+                      key={entry.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {entry.previous_status ? (
+                            <>
+                              <span className="rounded bg-slate-200/80 px-2 py-0.5 font-medium text-slate-700">
+                                {entry.previous_status}
+                              </span>
+                              <span className="text-slate-400">→</span>
+                            </>
+                          ) : null}
+                          <StatusText status={entry.new_status} />
+                        </div>
+                        <span className="font-mono text-[11px] text-slate-500">
+                          {formatDateTime(entry.timestamp)}
+                        </span>
+                      </div>
+                      <p className="mt-2 text-[11px] text-slate-600">
+                        Updated by <strong className="text-slate-900">{entry.updated_by_name || entry.updated_by_role}</strong>
+                        {' · '}
+                        <span className="capitalize">{entry.updated_by_role}</span>
+                        {' · '}
+                        <span className="font-mono text-slate-400">{entry.updated_by_uid}</span>
+                      </p>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+            <div className="flex shrink-0 justify-end border-t border-slate-100 px-5 py-3 sm:px-6">
+              <button
+                type="button"
+                onClick={() => setHistoryTarget(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}
