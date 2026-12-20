@@ -25,7 +25,12 @@ import {
   type StoredProfile,
 } from './server/store.ts';
 import { handleAdminRegistration } from './server/adminRegistration.ts';
-import { handleCloudinaryDelete, handleCloudinarySign } from './server/cloudinary.ts';
+import {
+  handleCloudinaryDelete,
+  handleCloudinaryPaymentProofUrl,
+  handleCloudinarySign,
+  handleCloudinarySignPaymentProof,
+} from './server/cloudinary.ts';
 import type {
   NormalOrderStatus,
   OrderItem,
@@ -181,6 +186,20 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const result = await handleCloudinaryDelete(req.headers.authorization, req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/cloudinary/sign-payment-proof', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const result = await handleCloudinarySignPaymentProof(req.headers.authorization, req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/cloudinary/payment-proof-url', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const result = await handleCloudinaryPaymentProofUrl(req.headers.authorization, req.body);
     res.status(result.status).json(result.body);
   });
 

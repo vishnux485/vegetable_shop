@@ -14,6 +14,9 @@ const ALLOWED_FOLDERS: Record<CloudinaryPurpose, string> = {
   payment_qr: 'fresh-harvest/payment-qr',
 };
 
+const PAYMENT_PROOFS_FOLDER = 'fresh-harvest/payment-proofs';
+const PROOF_URL_TTL_SECONDS = 300; // 5 minutes short-lived signed delivery URL
+
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/jpg',
@@ -27,6 +30,8 @@ const ALLOWED_FORMATS_PARAM = 'jpg,jpeg,png,webp';
 const DEFAULT_ADMIN_EMAIL = 'admin@mail.com';
 const BOOTSTRAPPED_ADMIN_EMAIL = 'vishnux485@gmail.com';
 const PUBLIC_ID_REGEX = /^fresh-harvest\/(products|payment-qr)\/[a-zA-Z0-9_-]{4,120}$/;
+const PROOF_PUBLIC_ID_REGEX = /^fresh-harvest\/payment-proofs\/[a-zA-Z0-9_-]{4,120}$/;
+const SAFE_DOC_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 function getCloudinaryConfig(): { cloudName: string; apiKey: string; apiSecret: string } | null {
   const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
@@ -52,16 +57,71 @@ function extractBearerToken(authHeader?: string | null): string | null {
   return match ? match[1].trim() : null;
 }
 
-async function verifyTrustedAdmin(
+function formatFromMimeType(mimeType: string, fallbackFormat?: string): string {
+  const f = (fallbackFormat || '').trim().toLowerCase().replace(/^\./, '');
+  if (ALLOWED_EXTENSIONS.has(f)) return f === 'jpeg' ? 'jpg' : f;
+  const m = (mimeType || '').trim().toLowerCase();
+  if (m === 'image/png') return 'png';
+  if (m === 'image/webp') return 'webp';
+  return 'jpg';
+}
+
+function buildPrivateDownloadUrl(options: {
+  cloudName: string;
+  apiKey: string;
+  apiSecret: string;
+  publicId: string;
+  resourceType: 'image';
+  format: string;
+  expiresAt: number;
+  attachment?: boolean;
+}): string {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signedParams: Record<string, string | number> = {
+    expires_at: options.expiresAt,
+    format: options.format,
+    public_id: options.publicId,
+    timestamp,
+    type: 'authenticated',
+  };
+  if (options.attachment) {
+    signedParams.attachment = 'true';
+  }
+  const signature = signCloudinaryParams(signedParams, options.apiSecret);
+  const query = new URLSearchParams({
+    public_id: options.publicId,
+    format: options.format,
+    type: 'authenticated',
+    expires_at: String(options.expiresAt),
+    timestamp: String(timestamp),
+    api_key: options.apiKey,
+    signature,
+  });
+  if (options.attachment) {
+    query.set('attachment', 'true');
+  }
+  return `https://api.cloudinary.com/v1_1/${encodeURIComponent(options.cloudName)}/${options.resourceType}/download?${query.toString()}`;
+}
+
+interface VerifiedCaller {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isClaimAdmin: boolean;
+  app: ReturnType<typeof getAdminApp>['app'];
+  firestoreDatabaseId: string;
+}
+
+async function verifyAuthenticatedCaller(
   authHeader?: string | null
-): Promise<{ ok: true; uid: string } | { ok: false; result: ServerResult }> {
+): Promise<{ ok: true; caller: VerifiedCaller } | { ok: false; result: ServerResult }> {
   const token = extractBearerToken(authHeader);
   if (!token) {
     return {
       ok: false,
       result: {
         status: 401,
-        body: { error: 'Authentication required. Please sign in as Admin.', code: 'UNAUTHENTICATED' },
+        body: { error: 'Authentication required. Please sign in.', code: 'UNAUTHENTICATED' },
       },
     };
   }
@@ -88,52 +148,73 @@ async function verifyTrustedAdmin(
 
   let decoded;
   try {
-    // Verifying ID tokens with verifyIdToken() validates signature, issuer, audience, and expiry
     decoded = await getAuth(app).verifyIdToken(token);
   } catch {
     return {
       ok: false,
       result: {
         status: 401,
-        body: { error: 'Invalid or expired authentication token.', code: 'INVALID_TOKEN' },
+        body: { error: 'Invalid or expired authentication token. Please sign in again.', code: 'INVALID_TOKEN' },
       },
     };
   }
 
-  // 1. Check trusted Firebase Custom Claims first (no IAM required)
-  if (decoded.role === 'admin' || decoded.admin === true) {
-    return { ok: true, uid: decoded.uid };
-  }
-
-  // 2. Check verified reserved admin email
   const emailLower = (decoded.email || '').toLowerCase();
-  if (
-    decoded.email_verified === true &&
-    (emailLower === DEFAULT_ADMIN_EMAIL || emailLower === BOOTSTRAPPED_ADMIN_EMAIL)
-  ) {
-    return { ok: true, uid: decoded.uid };
-  }
+  const isClaimAdmin =
+    decoded.role === 'admin' ||
+    decoded.admin === true ||
+    (decoded.email_verified === true &&
+      (emailLower === DEFAULT_ADMIN_EMAIL || emailLower === BOOTSTRAPPED_ADMIN_EMAIL));
 
-  // 3. Check trusted /admins/{uid} registry in the named Firestore database
+  return {
+    ok: true,
+    caller: {
+      uid: decoded.uid,
+      email: emailLower,
+      emailVerified: decoded.email_verified === true,
+      isClaimAdmin,
+      app,
+      firestoreDatabaseId,
+    },
+  };
+}
+
+async function isActiveAdminRecord(caller: VerifiedCaller): Promise<{ isAdmin: boolean; inactive?: boolean; error?: string }> {
+  if (caller.isClaimAdmin) return { isAdmin: true };
   try {
-    const db = getNamedFirestore(app, firestoreDatabaseId);
-    const adminSnap = await db.collection('admins').doc(decoded.uid).get();
-    if (adminSnap.exists) {
-      const data = adminSnap.data() || {};
-      const status = typeof data.accountStatus === 'string' ? data.accountStatus.toLowerCase() : 'active';
-      if (status === 'active') {
-        return { ok: true, uid: decoded.uid };
-      }
-      return {
-        ok: false,
-        result: {
-          status: 403,
-          body: { error: 'This administrator account is inactive.', code: 'ADMIN_INACTIVE' },
-        },
-      };
-    }
+    const db = getNamedFirestore(caller.app, caller.firestoreDatabaseId);
+    const adminSnap = await db.collection('admins').doc(caller.uid).get();
+    if (!adminSnap.exists) return { isAdmin: false };
+    const data = adminSnap.data() || {};
+    const status = typeof data.accountStatus === 'string' ? data.accountStatus.toLowerCase() : 'active';
+    if (status === 'active') return { isAdmin: true };
+    return { isAdmin: false, inactive: true };
   } catch (err) {
-    console.error('[Cloudinary] Failed checking admins registry:', err instanceof Error ? err.message : String(err));
+    return { isAdmin: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function verifyTrustedAdmin(
+  authHeader?: string | null
+): Promise<{ ok: true; uid: string } | { ok: false; result: ServerResult }> {
+  const auth = await verifyAuthenticatedCaller(authHeader);
+  if (!auth.ok) return auth;
+
+  const adminCheck = await isActiveAdminRecord(auth.caller);
+  if (adminCheck.isAdmin) {
+    return { ok: true, uid: auth.caller.uid };
+  }
+  if (adminCheck.inactive) {
+    return {
+      ok: false,
+      result: {
+        status: 403,
+        body: { error: 'This administrator account is inactive.', code: 'ADMIN_INACTIVE' },
+      },
+    };
+  }
+  if (adminCheck.error) {
+    console.error('[Cloudinary] Failed checking admins registry:', adminCheck.error);
     return {
       ok: false,
       result: {
@@ -399,6 +480,337 @@ export async function handleCloudinaryDelete(
       body: {
         error: 'Unable to reach Cloudinary to delete the previous image.',
         code: 'CLOUDINARY_UNREACHABLE',
+      },
+    };
+  }
+}
+
+/**
+ * Signs a private (`type: 'authenticated'`) customer UPI payment proof upload
+ * into the dedicated `fresh-harvest/payment-proofs` folder.
+ *
+ * Security invariants:
+ * - Caller must have a valid Firebase ID token.
+ * - Shopkeepers are explicitly rejected.
+ * - Caller must own the referenced order/pre-order document in the named Firestore DB.
+ * - Order must not be COD and must not already be payment-verified.
+ * - Folder, public_id, resource_type, allowed_formats, and type='authenticated' are
+ *   strictly server-controlled.
+ */
+export async function handleCloudinarySignPaymentProof(
+  authHeader: string | null | undefined,
+  rawBody: unknown
+): Promise<ServerResult> {
+  const auth = await verifyAuthenticatedCaller(authHeader);
+  if (!auth.ok) return auth.result;
+
+  const cloud = getCloudinaryConfig();
+  if (!cloud) {
+    return {
+      status: 503,
+      body: {
+        error:
+          'Cloudinary is not configured on the server. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Netlify environment variables.',
+        code: 'CLOUDINARY_NOT_CONFIGURED',
+      },
+    };
+  }
+
+  const fileCheck = validateImageMetadata(rawBody);
+  if (!fileCheck.ok) return fileCheck.result;
+
+  const body = rawBody as { orderType?: unknown; orderInternalId?: unknown };
+  const orderType = typeof body.orderType === 'string' ? body.orderType.trim() : '';
+  const orderInternalId = typeof body.orderInternalId === 'string' ? body.orderInternalId.trim() : '';
+
+  if (orderType !== 'normal_order' && orderType !== 'pre_order_full') {
+    return {
+      status: 400,
+      body: { error: 'Invalid order type for payment proof upload.', code: 'INVALID_ORDER_TYPE' },
+    };
+  }
+
+  if (!SAFE_DOC_ID_REGEX.test(orderInternalId)) {
+    return {
+      status: 400,
+      body: { error: 'Invalid order ID for payment proof upload.', code: 'INVALID_ORDER_ID' },
+    };
+  }
+
+  const db = getNamedFirestore(auth.caller.app, auth.caller.firestoreDatabaseId);
+
+  try {
+    // Reject shopkeepers from uploading customer payment proofs
+    const shopkeeperSnap = await db.collection('shopkeepers').doc(auth.caller.uid).get();
+    if (shopkeeperSnap.exists) {
+      return {
+        status: 403,
+        body: {
+          error: 'Shopkeeper accounts are not allowed to upload customer payment proofs.',
+          code: 'FORBIDDEN_ROLE',
+        },
+      };
+    }
+
+    const colName = orderType === 'normal_order' ? 'orders' : 'preOrders';
+    const orderSnap = await db.collection(colName).doc(orderInternalId).get();
+    if (!orderSnap.exists) {
+      return {
+        status: 404,
+        body: { error: 'Order record not found. Please refresh and try again.', code: 'ORDER_NOT_FOUND' },
+      };
+    }
+
+    const orderData = orderSnap.data() || {};
+    const ownerUid = typeof orderData.customerUid === 'string' ? orderData.customerUid : '';
+    if (!ownerUid || ownerUid !== auth.caller.uid) {
+      return {
+        status: 403,
+        body: {
+          error: 'You can only upload payment proof for your own orders.',
+          code: 'FORBIDDEN_OWNER',
+        },
+      };
+    }
+
+    const paymentMethod = typeof orderData.paymentMethod === 'string' ? orderData.paymentMethod : '';
+    if (paymentMethod === 'cod') {
+      return {
+        status: 400,
+        body: {
+          error: 'Cash on Delivery orders do not accept UPI payment proof uploads.',
+          code: 'INVALID_PAYMENT_METHOD',
+        },
+      };
+    }
+
+    if (orderData.paymentVerified === true) {
+      return {
+        status: 409,
+        body: {
+          error: 'Payment for this order is already verified.',
+          code: 'ALREADY_VERIFIED',
+        },
+      };
+    }
+
+    const statusField = orderType === 'normal_order' ? 'orderStatus' : 'preOrderStatus';
+    const currentStatus = typeof orderData[statusField] === 'string' ? orderData[statusField] : '';
+    if (currentStatus === 'Cancelled' || currentStatus === 'Delivered' || currentStatus === 'Completed') {
+      return {
+        status: 409,
+        body: {
+          error: `Payment proof cannot be uploaded when order status is ${currentStatus}.`,
+          code: 'INVALID_ORDER_STATUS',
+        },
+      };
+    }
+  } catch (err) {
+    console.error('[Cloudinary] Order ownership check failed:', err instanceof Error ? err.message : String(err));
+    return {
+      status: 500,
+      body: {
+        error: 'Could not verify order ownership against Firestore.',
+        code: 'ORDER_CHECK_FAILED',
+      },
+    };
+  }
+
+  const publicIdLeaf = `prf_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+  const timestamp = Math.floor(Date.now() / 1000);
+
+  const paramsToSign: Record<string, string | number> = {
+    allowed_formats: ALLOWED_FORMATS_PARAM,
+    folder: PAYMENT_PROOFS_FOLDER,
+    public_id: publicIdLeaf,
+    timestamp,
+    type: 'authenticated',
+  };
+
+  const signature = signCloudinaryParams(paramsToSign, cloud.apiSecret);
+
+  return {
+    status: 200,
+    body: {
+      cloudName: cloud.cloudName,
+      apiKey: cloud.apiKey,
+      timestamp,
+      signature,
+      folder: PAYMENT_PROOFS_FOLDER,
+      publicId: publicIdLeaf,
+      fullPublicId: `${PAYMENT_PROOFS_FOLDER}/${publicIdLeaf}`,
+      type: 'authenticated',
+      resourceType: 'image',
+      allowedFormats: ALLOWED_FORMATS_PARAM,
+      maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
+    },
+  };
+}
+
+/**
+ * Generates a short-lived (5-minute) signed Cloudinary private download URL for
+ * an authenticated payment proof screenshot.
+ *
+ * Security invariants:
+ * - Only verified Admins OR the customer who owns the payment verification record
+ *   may retrieve a signed URL.
+ * - Shopkeepers are explicitly denied even if not flagged as another customer.
+ * - Never returns a permanent public URL or exposes CLOUDINARY_API_SECRET.
+ */
+export async function handleCloudinaryPaymentProofUrl(
+  authHeader: string | null | undefined,
+  rawBody: unknown
+): Promise<ServerResult> {
+  const auth = await verifyAuthenticatedCaller(authHeader);
+  if (!auth.ok) return auth.result;
+
+  const cloud = getCloudinaryConfig();
+  if (!cloud) {
+    return {
+      status: 503,
+      body: {
+        error: 'Cloudinary is not configured on the server.',
+        code: 'CLOUDINARY_NOT_CONFIGURED',
+      },
+    };
+  }
+
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return {
+      status: 400,
+      body: { error: 'Invalid JSON request body.', code: 'INVALID_BODY' },
+    };
+  }
+
+  const submissionId =
+    typeof (rawBody as { submissionId?: unknown }).submissionId === 'string'
+      ? (rawBody as { submissionId: string }).submissionId.trim()
+      : '';
+
+  if (!SAFE_DOC_ID_REGEX.test(submissionId)) {
+    return {
+      status: 400,
+      body: { error: 'Invalid payment proof submission ID.', code: 'INVALID_SUBMISSION_ID' },
+    };
+  }
+
+  const db = getNamedFirestore(auth.caller.app, auth.caller.firestoreDatabaseId);
+
+  try {
+    const adminCheck = await isActiveAdminRecord(auth.caller);
+    if (adminCheck.error) {
+      console.error('[Cloudinary] Failed checking admins registry for proof view:', adminCheck.error);
+      return {
+        status: 500,
+        body: { error: 'Could not verify authorization privileges.', code: 'AUTH_CHECK_FAILED' },
+      };
+    }
+
+    if (!adminCheck.isAdmin) {
+      const shopkeeperSnap = await db.collection('shopkeepers').doc(auth.caller.uid).get();
+      if (shopkeeperSnap.exists) {
+        return {
+          status: 403,
+          body: {
+            error: 'Shopkeepers are not authorized to view payment proofs or financial documents.',
+            code: 'FORBIDDEN_ROLE',
+          },
+        };
+      }
+    }
+
+    const verifSnap = await db.collection('paymentVerifications').doc(submissionId).get();
+    if (!verifSnap.exists) {
+      return {
+        status: 404,
+        body: { error: 'Payment proof record not found.', code: 'PROOF_NOT_FOUND' },
+      };
+    }
+
+    const data = verifSnap.data() || {};
+    const ownerUid = typeof data.customerUid === 'string' ? data.customerUid : '';
+    if (!adminCheck.isAdmin && ownerUid !== auth.caller.uid) {
+      return {
+        status: 403,
+        body: {
+          error: 'You do not have permission to view another customer\'s payment proof.',
+          code: 'FORBIDDEN_OWNER',
+        },
+      };
+    }
+
+    const publicId =
+      typeof data.paymentProofPublicId === 'string' ? data.paymentProofPublicId.trim() : '';
+    if (!publicId || !PROOF_PUBLIC_ID_REGEX.test(publicId)) {
+      if (typeof data.proofStorageKey === 'string' && data.proofStorageKey.trim()) {
+        return {
+          status: 404,
+          body: {
+            error:
+              'This older payment proof was saved in legacy Firebase Storage and is unavailable on the Spark plan. Ask the customer to re-upload their screenshot if needed.',
+            code: 'LEGACY_STORAGE_PROOF',
+          },
+        };
+      }
+      return {
+        status: 404,
+        body: {
+          error: 'No private Cloudinary payment proof is attached to this record.',
+          code: 'PROOF_ASSET_MISSING',
+        },
+      };
+    }
+
+    const mimeType = typeof data.proofMimeType === 'string' ? data.proofMimeType : 'image/jpeg';
+    const rawFormat = typeof data.paymentProofFormat === 'string' ? data.paymentProofFormat : '';
+    const format = formatFromMimeType(mimeType, rawFormat);
+    const fileName =
+      typeof data.proofFileName === 'string' && data.proofFileName.trim()
+        ? data.proofFileName.trim().slice(0, 160)
+        : `payment-proof-${submissionId}.${format}`;
+
+    const expiresAt = Math.floor(Date.now() / 1000) + PROOF_URL_TTL_SECONDS;
+    const viewUrl = buildPrivateDownloadUrl({
+      cloudName: cloud.cloudName,
+      apiKey: cloud.apiKey,
+      apiSecret: cloud.apiSecret,
+      publicId,
+      resourceType: 'image',
+      format,
+      expiresAt,
+      attachment: false,
+    });
+    const downloadUrl = buildPrivateDownloadUrl({
+      cloudName: cloud.cloudName,
+      apiKey: cloud.apiKey,
+      apiSecret: cloud.apiSecret,
+      publicId,
+      resourceType: 'image',
+      format,
+      expiresAt,
+      attachment: true,
+    });
+
+    return {
+      status: 200,
+      body: {
+        viewUrl,
+        downloadUrl,
+        expiresAt: new Date(expiresAt * 1000).toISOString(),
+        expiresInSeconds: PROOF_URL_TTL_SECONDS,
+        mimeType,
+        fileName,
+        resourceType: 'image',
+        format,
+      },
+    };
+  } catch (err) {
+    console.error('[Cloudinary] Failed generating signed proof URL:', err instanceof Error ? err.message : String(err));
+    return {
+      status: 500,
+      body: {
+        error: 'Unable to generate secure payment proof link right now.',
+        code: 'SIGNED_URL_FAILED',
       },
     };
   }

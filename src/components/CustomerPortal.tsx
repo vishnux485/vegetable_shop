@@ -38,6 +38,7 @@ import { PaymentProofViewerModal } from './PaymentProofViewerModal';
 import { RazorpayCheckoutModal, type RazorpaySessionPayload } from './RazorpayCheckoutModal';
 import { StatusText } from './StatusText';
 import { VegetableVisual } from './VegetableVisual';
+import { isManualUpiMethod } from '../types';
 import type {
   AuthSessionUser,
   CartItem,
@@ -1150,7 +1151,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     ord.payment_status === 'Rejected' || ord.order_status === 'Payment Rejected';
                   const needsProof =
                     !ord.payment_verified &&
-                    ord.payment_method === 'manual_upi' &&
+                    isManualUpiMethod(ord.payment_method) &&
                     ord.order_status === 'Awaiting Payment';
                   return (
                     <article key={ord.id} className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
@@ -1162,10 +1163,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             </span>
                             <span className="text-xs text-slate-400">·</span>
                             <span className="text-xs text-slate-500">{formatDate(ord.created_at)}</span>
-                            {ord.payment_method === 'manual_upi' && (
+                            {isManualUpiMethod(ord.payment_method) && (
                               <>
                                 <span className="text-xs text-slate-400">·</span>
-                                <span className="text-xs font-medium text-emerald-800">Manual UPI</span>
+                                <span className="text-xs font-medium text-emerald-800">Manual UPI QR</span>
                               </>
                             )}
                           </div>
@@ -1375,11 +1376,11 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                     pre.payment_status === 'Rejected' || pre.pre_order_status === 'Payment Rejected';
                   const needsManualProof =
                     !pre.payment_verified &&
-                    pre.payment_method === 'manual_upi' &&
+                    isManualUpiMethod(pre.payment_method) &&
                     pre.pre_order_status === 'Awaiting Payment';
                   const canRetry =
                     !pre.payment_verified &&
-                    pre.payment_method !== 'manual_upi' &&
+                    !isManualUpiMethod(pre.payment_method) &&
                     (pre.pre_order_status === 'Payment Failed' ||
                       pre.pre_order_status === 'Payment Cancelled' ||
                       pre.pre_order_status === 'Awaiting Payment');
@@ -1397,10 +1398,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             <span className="text-xs text-slate-500">
                               Booked {formatDate(pre.created_at)}
                             </span>
-                            {pre.payment_method === 'manual_upi' && (
+                            {isManualUpiMethod(pre.payment_method) && (
                               <>
                                 <span className="text-xs text-slate-400">·</span>
-                                <span className="text-xs font-medium text-emerald-800">Manual UPI</span>
+                                <span className="text-xs font-medium text-emerald-800">Manual UPI QR</span>
                               </>
                             )}
                           </div>

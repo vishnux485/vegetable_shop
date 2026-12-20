@@ -4,9 +4,9 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  FileText,
   QrCode,
   ShieldCheck,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -40,7 +40,8 @@ interface ManualUpiPaymentModalProps {
   onClose: () => void;
 }
 
-const ALLOWED_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'];
+const ALLOWED_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+const ALLOWED_EXTS = ['jpg', 'jpeg', 'png', 'webp'];
 const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
@@ -52,6 +53,7 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
   const [utr, setUtr] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,29 +79,32 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
 
   const handleFileChange = (file: File | undefined) => {
     setError(null);
+    setUploadProgress(0);
     if (!file) return;
-    if (!ALLOWED_TYPES.includes(file.type.toLowerCase())) {
-      setError('Accepted proof formats: JPG, JPEG, PNG, or PDF only.');
+    const ext = file.name.includes('.') ? file.name.split('.').pop()?.toLowerCase() || '' : '';
+    if (!ALLOWED_TYPES.includes(file.type.toLowerCase()) || (ext && !ALLOWED_EXTS.includes(ext))) {
+      setError('Accepted screenshot formats: JPG, JPEG, PNG, or WEBP only.');
+      return;
+    }
+    if (file.size <= 0) {
+      setError('Selected image file is empty. Please choose another screenshot.');
       return;
     }
     if (file.size > MAX_BYTES) {
-      setError('Screenshot or PDF must be 5 MB or smaller.');
+      setError('Payment screenshot must be 5 MB or smaller.');
       return;
     }
     setSelectedFile(file);
-    if (file.type.toLowerCase() === 'application/pdf') {
-      setPreviewUrl('');
-    } else {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') setPreviewUrl(reader.result);
-      };
-      reader.readAsDataURL(file);
-    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') setPreviewUrl(reader.result);
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setError(null);
     const cleanedUtr = utr.trim().replace(/\s+/g, '');
     if (cleanedUtr.length < 6 || cleanedUtr.length > 32 || !/^[A-Za-z0-9\-_]+$/.test(cleanedUtr)) {
@@ -107,10 +112,11 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
       return;
     }
     if (!selectedFile) {
-      setError('Please upload your payment confirmation screenshot or PDF receipt.');
+      setError('Please upload your UPI payment confirmation screenshot.');
       return;
     }
     setBusy(true);
+    setUploadProgress(2);
     try {
       const res = await submitManualUpiProof({
         user,
@@ -122,10 +128,13 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
         itemsSummary: session.itemLabel,
         expectedCollectionDate: session.expectedCollectionDate,
         file: selectedFile,
+        onProgress: (pct) => setUploadProgress(pct),
       });
+      setUploadProgress(100);
       setSubmittedMessage(res.message);
       onSubmitted(res);
     } catch (err) {
+      setUploadProgress(0);
       setError(extractFriendlyError(err, 'Unable to submit payment proof.'));
     } finally {
       setBusy(false);
@@ -307,45 +316,75 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Payment Confirmation Screenshot (JPG, PNG, or PDF · max 5 MB)
+                    Payment Confirmation Screenshot (JPG, JPEG, PNG, or WEBP · max 5 MB)
                   </label>
-                  <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-center transition-colors hover:border-emerald-600 hover:bg-emerald-50/40">
+                  <label className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-center transition-colors hover:border-emerald-600 hover:bg-emerald-50/40 ${busy ? 'pointer-events-none opacity-75' : ''}`}>
                     {selectedFile ? (
-                      selectedFile.type.toLowerCase() === 'application/pdf' ? (
-                        <div className="flex items-center gap-2 text-xs font-medium text-emerald-800">
-                          <FileText className="h-5 w-5" />
-                          <span>{selectedFile.name} ({Math.round(selectedFile.size / 1024)} KB)</span>
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
+                      <div className="space-y-2">
+                        {previewUrl && (
                           <img
                             src={previewUrl}
                             alt="Uploaded payment confirmation preview"
-                            className="mx-auto max-h-32 rounded-lg border border-slate-200 object-contain"
+                            className="mx-auto max-h-36 rounded-lg border border-slate-200 bg-white object-contain"
                           />
-                          <p className="text-xs font-medium text-emerald-800">
-                            {selectedFile.name} · Click to replace
-                          </p>
-                        </div>
-                      )
+                        )}
+                        <p className="text-xs font-medium text-emerald-800">
+                          {selectedFile.name} ({Math.max(1, Math.round(selectedFile.size / 1024))} KB) · Click to replace
+                        </p>
+                      </div>
                     ) : (
                       <>
                         <Upload className="h-5 w-5 text-slate-400" />
                         <span className="mt-2 text-xs font-medium text-slate-700">
-                          Click to upload payment screenshot or PDF
+                          Tap or click to upload UPI payment screenshot
                         </span>
                         <span className="mt-0.5 text-[11px] text-slate-500">
-                          Stored privately in Firebase Storage (owner &amp; admin only)
+                          Stored privately in Cloudinary (visible only to you &amp; admin)
                         </span>
                       </>
                     )}
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,application/pdf"
+                      accept="image/jpeg,image/jpg,image/png,image/webp"
+                      disabled={busy}
                       className="sr-only"
-                      onChange={(e) => handleFileChange(e.target.files?.[0])}
+                      onChange={(e) => {
+                        handleFileChange(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
                     />
                   </label>
+                  {selectedFile && !busy && (
+                    <div className="mt-2 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFile(null);
+                          setPreviewUrl('');
+                          setUploadProgress(0);
+                          setError(null);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Remove screenshot
+                      </button>
+                    </div>
+                  )}
+                  {busy && uploadProgress > 0 && (
+                    <div className="mt-3 space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-medium text-emerald-800">
+                        <span>Uploading private payment screenshot…</span>
+                        <span className="tabular-nums">{uploadProgress}%</span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div
+                          className="h-full rounded-full bg-emerald-700 transition-all duration-150"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </>
             )}
@@ -363,7 +402,11 @@ export const ManualUpiPaymentModal: React.FC<ManualUpiPaymentModalProps> = ({
                 disabled={busy || !upiConfigured}
                 className="w-full rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {busy ? 'Uploading proof to Firebase…' : 'Submit Payment Proof'}
+                {busy
+                  ? uploadProgress > 0 && uploadProgress < 100
+                    ? `Uploading proof (${uploadProgress}%)…`
+                    : 'Submitting payment proof…'
+                  : 'Submit Payment Proof'}
               </button>
               <button
                 type="button"

@@ -25,7 +25,6 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   auth,
   db,
@@ -33,9 +32,12 @@ import {
   firebaseConfigSummary,
   handleFirestoreError,
   OperationType,
-  storage,
   withSecondaryAuth,
 } from './firebase';
+import {
+  fetchSignedPaymentProofUrl,
+  uploadPaymentProofToCloudinary,
+} from './cloudinaryUpload';
 import type {
   AuthSessionUser,
   CartItem,
@@ -47,6 +49,7 @@ import type {
   NotificationItem,
   Order,
   OrderItem,
+  PaymentProofStatus,
   PaymentProviderMethod,
   PaymentRecord,
   PaymentStatus,
@@ -116,10 +119,6 @@ function makeDocId(prefix: string): string {
   return `${prefix}-${rand}`;
 }
 
-function sanitizeFileName(name: string): string {
-  return (name || 'file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
-}
-
 function safeUrl(url?: string): string {
   if (!url) return '';
   const t = url.trim();
@@ -131,60 +130,6 @@ function safeUrl(url?: string): string {
 
 function roundMoney(n: number): number {
   return Math.max(0, Math.round(n * 100) / 100);
-}
-
-// ---------------------------------------------------------------------------
-// Firebase Storage Uploads
-// ---------------------------------------------------------------------------
-export async function uploadProductImageFile(file: File): Promise<string> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Only image files (JPG, PNG, WebP, GIF) are allowed.');
-  }
-  if (file.size > 5 * 1024 * 1024) {
-    throw new Error('Image must be 5 MB or smaller.');
-  }
-  const path = `products/${Date.now()}_${sanitizeFileName(file.name)}`;
-  const storageRef = ref(storage, path);
-  await uploadBytes(storageRef, file, { contentType: file.type });
-  return getDownloadURL(storageRef);
-}
-
-export async function uploadUpiQrImageFile(file: File): Promise<string> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Only image files (JPG, PNG, WebP) are allowed for the QR code.');
-  }
-  if (file.size > 5 * 1024 * 1024) {
-    throw new Error('QR code image must be 5 MB or smaller.');
-  }
-  const path = `settings/upi_qr_${Date.now()}_${sanitizeFileName(file.name)}`;
-  const storageRef = ref(storage, path);
-  await uploadBytes(storageRef, file, { contentType: file.type });
-  return getDownloadURL(storageRef);
-}
-
-export async function uploadPaymentProofFile(
-  uid: string,
-  submissionId: string,
-  file: File
-): Promise<{ storagePath: string; downloadUrl: string; mimeType: string; sizeBytes: number }> {
-  const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'];
-  const mime = file.type.toLowerCase();
-  if (!allowed.includes(mime)) {
-    throw new Error('Accepted proof formats: JPG, JPEG, PNG, or PDF only.');
-  }
-  if (file.size <= 0 || file.size > 5 * 1024 * 1024) {
-    throw new Error('Payment proof must be between 1 byte and 5 MB.');
-  }
-  const storagePath = `payment-proofs/${uid}/${submissionId}_${sanitizeFileName(file.name)}`;
-  const storageRef = ref(storage, storagePath);
-  await uploadBytes(storageRef, file, { contentType: mime });
-  const downloadUrl = await getDownloadURL(storageRef);
-  return { storagePath, downloadUrl, mimeType: mime, sizeBytes: file.size };
-}
-
-export async function getAuthorizedProofUrl(storagePath: string): Promise<string> {
-  const storageRef = ref(storage, storagePath);
-  return getDownloadURL(storageRef);
 }
 
 // ---------------------------------------------------------------------------
@@ -811,6 +756,10 @@ function mapOrder(id: string, d: Record<string, unknown>): Order {
     razorpay_payment_id: String(d.razorpayPaymentId || ''),
     utr_number: d.utrNumber ? String(d.utrNumber) : undefined,
     payment_proof_id: d.paymentProofId ? String(d.paymentProofId) : undefined,
+    payment_proof_public_id: d.paymentProofPublicId ? String(d.paymentProofPublicId) : undefined,
+    payment_proof_resource_type: d.paymentProofResourceType === 'image' ? 'image' : undefined,
+    payment_proof_uploaded_at: d.paymentProofUploadedAt ? toIso(d.paymentProofUploadedAt) : undefined,
+    payment_proof_status: d.paymentProofStatus ? (String(d.paymentProofStatus) as PaymentProofStatus) : undefined,
     payment_submitted_at: d.paymentSubmittedAt ? toIso(d.paymentSubmittedAt) : undefined,
     payment_rejection_reason: d.paymentRejectionReason ? String(d.paymentRejectionReason) : undefined,
     approved_by_admin_id: d.approvedByAdminId ? String(d.approvedByAdminId) : null,
@@ -876,6 +825,10 @@ function mapPreOrder(id: string, d: Record<string, unknown>): PreOrder {
     razorpay_payment_id: String(d.razorpayPaymentId || ''),
     utr_number: d.utrNumber ? String(d.utrNumber) : undefined,
     payment_proof_id: d.paymentProofId ? String(d.paymentProofId) : undefined,
+    payment_proof_public_id: d.paymentProofPublicId ? String(d.paymentProofPublicId) : undefined,
+    payment_proof_resource_type: d.paymentProofResourceType === 'image' ? 'image' : undefined,
+    payment_proof_uploaded_at: d.paymentProofUploadedAt ? toIso(d.paymentProofUploadedAt) : undefined,
+    payment_proof_status: d.paymentProofStatus ? (String(d.paymentProofStatus) as PaymentProofStatus) : undefined,
     payment_submitted_at: d.paymentSubmittedAt ? toIso(d.paymentSubmittedAt) : undefined,
     payment_rejection_reason: d.paymentRejectionReason ? String(d.paymentRejectionReason) : undefined,
     approved_by_admin_id: d.approvedByAdminId ? String(d.approvedByAdminId) : null,
@@ -957,6 +910,12 @@ function mapVerification(id: string, d: Record<string, unknown>): PaymentVerific
     proof_download_url: d.proofDownloadUrl ? String(d.proofDownloadUrl) : undefined,
     proof_mime_type: String(d.proofMimeType || ''),
     proof_size_bytes: Number(d.proofSizeBytes || 0),
+    payment_method: d.paymentMethod ? (String(d.paymentMethod) as PaymentProviderMethod) : undefined,
+    payment_proof_public_id: d.paymentProofPublicId ? String(d.paymentProofPublicId) : undefined,
+    payment_proof_resource_type: d.paymentProofResourceType === 'image' ? 'image' : undefined,
+    payment_proof_format: d.paymentProofFormat ? String(d.paymentProofFormat) : undefined,
+    payment_proof_uploaded_at: d.paymentProofUploadedAt ? toIso(d.paymentProofUploadedAt) : undefined,
+    payment_proof_status: d.paymentProofStatus ? (String(d.paymentProofStatus) as PaymentProofStatus) : undefined,
     status: (d.status as PaymentVerificationSubmission['status']) || 'Verification Pending',
     rejection_reason: String(d.rejectionReason || ''),
     submitted_at: toIso(d.submittedAt || d.createdAt),
@@ -1387,6 +1346,7 @@ export async function submitManualUpiProof(input: {
   itemsSummary: string;
   expectedCollectionDate?: string;
   file: File;
+  onProgress?: (percent: number) => void;
 }): Promise<{ message: string; order_ref: string; status: string }> {
   const cleanedUtr = input.utrNumber.trim().replace(/\s+/g, '');
   if (cleanedUtr.length < 6 || cleanedUtr.length > 32 || !/^[A-Za-z0-9\-_]+$/.test(cleanedUtr)) {
@@ -1394,7 +1354,12 @@ export async function submitManualUpiProof(input: {
   }
 
   const submissionId = makeDocId('pv');
-  const uploaded = await uploadPaymentProofFile(input.user.id, submissionId, input.file);
+  const uploaded = await uploadPaymentProofToCloudinary(
+    input.file,
+    input.orderType,
+    input.orderInternalId,
+    input.onProgress
+  );
 
   const nowIso = new Date().toISOString();
   const batch = writeBatch(db);
@@ -1411,11 +1376,15 @@ export async function submitManualUpiProof(input: {
     expectedCollectionDate: input.expectedCollectionDate || '',
     amount: roundMoney(input.amount),
     utrNumber: cleanedUtr,
+    paymentMethod: 'manual_upi_qr',
     proofFileName: input.file.name.slice(0, 160),
-    proofStorageKey: uploaded.storagePath,
-    proofDownloadUrl: uploaded.downloadUrl,
     proofMimeType: uploaded.mimeType,
-    proofSizeBytes: uploaded.sizeBytes,
+    proofSizeBytes: uploaded.bytes,
+    paymentProofPublicId: uploaded.publicId,
+    paymentProofResourceType: uploaded.resourceType,
+    paymentProofFormat: uploaded.format,
+    paymentProofUploadedAt: nowIso,
+    paymentProofStatus: 'submitted',
     status: 'Verification Pending',
     rejectionReason: '',
     submittedAt: nowIso,
@@ -1440,6 +1409,11 @@ export async function submitManualUpiProof(input: {
     batch.update(doc(db, 'orders', input.orderInternalId), {
       utrNumber: cleanedUtr,
       paymentProofId: submissionId,
+      paymentProofPublicId: uploaded.publicId,
+      paymentProofResourceType: uploaded.resourceType,
+      paymentProofUploadedAt: nowIso,
+      paymentProofStatus: 'submitted',
+      paymentMethod: 'manual_upi_qr',
       paymentSubmittedAt: nowIso,
       paymentStatus: 'Verification Pending',
       orderStatus: 'Payment Verification Pending',
@@ -1450,6 +1424,11 @@ export async function submitManualUpiProof(input: {
     batch.update(doc(db, 'preOrders', input.orderInternalId), {
       utrNumber: cleanedUtr,
       paymentProofId: submissionId,
+      paymentProofPublicId: uploaded.publicId,
+      paymentProofResourceType: uploaded.resourceType,
+      paymentProofUploadedAt: nowIso,
+      paymentProofStatus: 'submitted',
+      paymentMethod: 'manual_upi_qr',
       paymentSubmittedAt: nowIso,
       paymentStatus: 'Verification Pending',
       preOrderStatus: 'Payment Verification Pending',
@@ -1480,27 +1459,26 @@ export async function submitManualUpiProof(input: {
   return {
     order_ref: input.orderRef,
     status: 'Verification Pending',
-    message: 'Payment proof received. Our administrator will verify your UPI transaction and confirm your order shortly.',
+    message: 'Payment proof received securely. Our administrator will verify your UPI transaction and confirm your order shortly.',
   };
 }
 
 export async function fetchVerificationProofDownloadUrl(submissionId: string): Promise<{
   url: string;
+  downloadUrl: string;
+  expiresAt: string;
+  expiresInSeconds: number;
   mimeType: string;
   fileName: string;
 }> {
-  const snap = await getDoc(doc(db, 'paymentVerifications', submissionId));
-  if (!snap.exists()) throw new Error('Payment verification submission not found.');
-  const d = snap.data();
-  const storagePath = String(d.proofStorageKey || '');
-  const url = storagePath
-    ? await getAuthorizedProofUrl(storagePath)
-    : String(d.proofDownloadUrl || '');
-  if (!url) throw new Error('Payment proof file URL is missing.');
+  const signed = await fetchSignedPaymentProofUrl(submissionId);
   return {
-    url,
-    mimeType: String(d.proofMimeType || ''),
-    fileName: String(d.proofFileName || `proof-${submissionId}`),
+    url: signed.viewUrl,
+    downloadUrl: signed.downloadUrl,
+    expiresAt: signed.expiresAt,
+    expiresInSeconds: signed.expiresInSeconds,
+    mimeType: signed.mimeType,
+    fileName: signed.fileName,
   };
 }
 
@@ -2307,6 +2285,7 @@ export async function adminApprovePaymentAndConfirmOrder(
   // Update verification submission
   batch.update(doc(db, 'paymentVerifications', submission.id), {
     status: 'Approved',
+    paymentProofStatus: 'approved',
     reviewedByAdminId: admin.id,
     reviewedByAdminName: admin.full_name,
     reviewedAt: nowIso,
@@ -2331,6 +2310,7 @@ export async function adminApprovePaymentAndConfirmOrder(
 
     batch.update(doc(db, 'orders', submission.order_internal_id), {
       paymentStatus: 'Approved',
+      paymentProofStatus: 'approved',
       paymentVerified: true,
       orderStatus: 'Confirmed',
       approvedByAdminId: admin.id,
@@ -2385,6 +2365,7 @@ export async function adminApprovePaymentAndConfirmOrder(
     batch.update(doc(db, 'preOrders', submission.order_internal_id), {
       preOrderId: preOrderCode,
       paymentStatus: 'Approved',
+      paymentProofStatus: 'approved',
       paymentVerified: true,
       preOrderStatus: 'Confirmed',
       approvedByAdminId: admin.id,
@@ -2478,6 +2459,7 @@ export async function adminRejectPayment(
   const batch = writeBatch(db);
   batch.update(doc(db, 'paymentVerifications', submission.id), {
     status: 'Rejected',
+    paymentProofStatus: 'rejected',
     rejectionReason: reason.trim().slice(0, 500),
     reviewedByAdminId: admin.id,
     reviewedByAdminName: admin.full_name,
@@ -2500,6 +2482,7 @@ export async function adminRejectPayment(
   const statusField = submission.order_type === 'normal_order' ? 'orderStatus' : 'preOrderStatus';
   batch.update(doc(db, colName, submission.order_internal_id), {
     paymentStatus: 'Rejected',
+    paymentProofStatus: 'rejected',
     paymentVerified: false,
     [statusField]: 'Payment Rejected',
     paymentRejectionReason: reason.trim().slice(0, 500),

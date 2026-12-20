@@ -192,3 +192,210 @@ export async function deleteCloudinaryImage(publicId?: string | null): Promise<{
   }
   return { deleted: true };
 }
+
+export interface PrivatePaymentProofUploadResult {
+  publicId: string;
+  resourceType: 'image';
+  format: string;
+  bytes: number;
+  mimeType: string;
+}
+
+export interface SignedPaymentProofUrlResult {
+  viewUrl: string;
+  downloadUrl: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+  mimeType: string;
+  fileName: string;
+  resourceType: 'image';
+  format: string;
+}
+
+interface ProofSignatureResponse extends SignatureResponse {
+  type?: string;
+  resourceType?: string;
+}
+
+async function getCurrentUserIdToken(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in to continue.');
+  }
+  return user.getIdToken();
+}
+
+export function isPaymentProofPublicId(publicId?: string | null): boolean {
+  if (!publicId || typeof publicId !== 'string') return false;
+  return /^fresh-harvest\/payment-proofs\/[a-zA-Z0-9_-]{4,120}$/.test(publicId.trim());
+}
+
+/**
+ * Uploads a customer UPI payment confirmation screenshot as a private
+ * (`type: 'authenticated'`) Cloudinary asset in `fresh-harvest/payment-proofs`.
+ * Intentionally does NOT return or store a public URL.
+ */
+export async function uploadPaymentProofToCloudinary(
+  file: File,
+  orderType: 'normal_order' | 'pre_order_full',
+  orderInternalId: string,
+  onProgress?: (percent: number) => void
+): Promise<PrivatePaymentProofUploadResult> {
+  validateImageFileClient(file);
+  const idToken = await getCurrentUserIdToken();
+
+  onProgress?.(5);
+
+  const signRes = await fetch('/api/cloudinary/sign-payment-proof', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      orderType,
+      orderInternalId,
+      fileName: file.name,
+      mimeType: file.type.toLowerCase(),
+      fileSize: file.size,
+    }),
+  });
+
+  const signData = (await signRes.json().catch(() => ({}))) as Partial<ProofSignatureResponse>;
+  if (
+    !signRes.ok ||
+    !signData.cloudName ||
+    !signData.apiKey ||
+    !signData.signature ||
+    !signData.folder ||
+    !signData.publicId ||
+    !signData.timestamp
+  ) {
+    throw new Error(
+      signData.error || `Payment proof upload authorization failed (HTTP ${signRes.status}).`
+    );
+  }
+
+  onProgress?.(14);
+
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('api_key', signData.apiKey);
+  formData.append('timestamp', String(signData.timestamp));
+  formData.append('signature', signData.signature);
+  formData.append('folder', signData.folder);
+  formData.append('public_id', signData.publicId);
+  formData.append('allowed_formats', signData.allowedFormats || 'jpg,jpeg,png,webp');
+  formData.append('type', 'authenticated');
+
+  const uploadUrl = `https://api.cloudinary.com/v1_1/${encodeURIComponent(signData.cloudName)}/image/upload`;
+
+  return new Promise<PrivatePaymentProofUploadResult>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', uploadUrl, true);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        const rawPct = Math.round((event.loaded / event.total) * 82) + 14;
+        onProgress?.(Math.min(97, Math.max(14, rawPct)));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading payment screenshot. Please check your connection and try again.'));
+    };
+
+    xhr.onabort = () => {
+      reject(new Error('Payment screenshot upload was cancelled.'));
+    };
+
+    xhr.onload = () => {
+      let parsed: {
+        public_id?: string;
+        resource_type?: string;
+        format?: string;
+        bytes?: number;
+        error?: { message?: string };
+      } = {};
+      try {
+        parsed = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        reject(new Error('Unexpected response from the image upload service.'));
+        return;
+      }
+
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(
+          new Error(
+            parsed.error?.message || `Payment screenshot upload failed (HTTP ${xhr.status}).`
+          )
+        );
+        return;
+      }
+
+      const publicId = typeof parsed.public_id === 'string' ? parsed.public_id.trim() : '';
+      if (!isPaymentProofPublicId(publicId)) {
+        reject(new Error('Upload completed with an invalid private asset identifier.'));
+        return;
+      }
+
+      const rawFormat = String(parsed.format || '').trim().toLowerCase();
+      const format = rawFormat === 'jpeg' ? 'jpg' : rawFormat || 'jpg';
+
+      onProgress?.(100);
+      resolve({
+        publicId,
+        resourceType: 'image',
+        format,
+        bytes: Number(parsed.bytes || file.size),
+        mimeType: file.type.toLowerCase(),
+      });
+    };
+
+    xhr.send(formData);
+  });
+}
+
+/**
+ * Fetches a short-lived signed delivery URL (expires in 5 minutes) from the
+ * trusted backend for viewing an authenticated payment proof screenshot.
+ */
+export async function fetchSignedPaymentProofUrl(
+  submissionId: string
+): Promise<SignedPaymentProofUrlResult> {
+  const idToken = await getCurrentUserIdToken();
+  const res = await fetch('/api/cloudinary/payment-proof-url', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ submissionId }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Partial<SignedPaymentProofUrlResult> & {
+    error?: string;
+  };
+  if (!res.ok || !data.viewUrl || !data.downloadUrl) {
+    throw new Error(
+      data.error || `Unable to load secure payment proof (HTTP ${res.status}).`
+    );
+  }
+  if (
+    !data.viewUrl.startsWith('https://api.cloudinary.com/') ||
+    !data.downloadUrl.startsWith('https://api.cloudinary.com/')
+  ) {
+    throw new Error('Server returned an unexpected payment proof URL.');
+  }
+  return {
+    viewUrl: data.viewUrl,
+    downloadUrl: data.downloadUrl,
+    expiresAt: String(data.expiresAt || ''),
+    expiresInSeconds: Number(data.expiresInSeconds || 300),
+    mimeType: String(data.mimeType || 'image/jpeg'),
+    fileName: String(data.fileName || `payment-proof-${submissionId}.jpg`),
+    resourceType: 'image',
+    format: String(data.format || 'jpg'),
+  };
+}
+

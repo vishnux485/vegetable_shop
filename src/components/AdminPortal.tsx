@@ -1311,7 +1311,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
               </div>
 
               <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
-                <strong className="font-semibold">Verification reminder:</strong> Always confirm the exact amount and UTR number inside your bank or UPI app before clicking Confirm Order. A screenshot alone is not proof of settlement.
+                <strong className="font-semibold">Verification reminder:</strong> Always confirm the exact amount and UTR number inside your bank or UPI app before clicking Verify Payment. A screenshot alone is not proof of settlement.
               </div>
 
               {verifications.length === 0 ? (
@@ -1400,7 +1400,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                           </div>
                           <div>
                             <dt className="text-slate-500">Payment Screenshot</dt>
-                            <dd className="mt-1">
+                            <dd className="mt-1 space-y-1.5">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1415,6 +1415,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                                 <Eye className="h-3.5 w-3.5 text-emerald-700" />
                                 View Proof
                               </button>
+                              <p className="text-[11px] text-slate-500">
+                                {v.payment_proof_public_id
+                                  ? `Private Cloudinary · Status: ${v.payment_proof_status || 'submitted'}`
+                                  : v.proof_storage_key
+                                  ? 'Legacy Firebase Storage record'
+                                  : 'Proof attached'}
+                              </p>
                             </dd>
                           </div>
                         </dl>
@@ -1440,7 +1447,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                             >
                               <CheckCircle2 className="h-4 w-4" />
-                              {verifyBusyId === v.id ? 'Confirming…' : 'Confirm Order'}
+                              {verifyBusyId === v.id ? 'Verifying…' : 'Verify Payment'}
                             </button>
                             <button
                               type="button"

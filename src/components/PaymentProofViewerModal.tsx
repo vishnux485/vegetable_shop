@@ -17,6 +17,8 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
   onClose,
 }) => {
   const [proofUrl, setProofUrl] = useState<string | null>(null);
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [expiresAt, setExpiresAt] = useState<string>('');
   const [mimeType, setMimeType] = useState<string>('');
   const [fileName, setFileName] = useState<string>(`payment-proof-${submissionId}`);
   const [loading, setLoading] = useState(true);
@@ -31,6 +33,8 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
         const result = await fetchVerificationProofDownloadUrl(submissionId);
         if (!active) return;
         setProofUrl(result.url);
+        setDownloadUrl(result.downloadUrl || result.url);
+        setExpiresAt(result.expiresAt || '');
         setMimeType(result.mimeType);
         setFileName(result.fileName);
       } catch (err) {
@@ -48,15 +52,21 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
   }, [submissionId]);
 
   const isPdf = mimeType.toLowerCase().includes('pdf');
+  const formattedExpiry = expiresAt
+    ? new Date(expiresAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+    : '';
 
   return (
     <div className="no-print fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]">
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
+      <div className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex shrink-0 items-start justify-between border-b border-slate-200 px-5 py-4">
           <div>
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
               <ShieldCheck className="h-3.5 w-3.5" />
-              <span>Private Authenticated Proof View</span>
+              <span>
+                Private Signed Proof View
+                {formattedExpiry ? ` · Link expires at ${formattedExpiry}` : ''}
+              </span>
             </div>
             <h3 className="mt-0.5 font-display text-lg font-bold text-slate-900">{title}</h3>
             {utrNumber && (
@@ -66,9 +76,9 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
             )}
           </div>
           <div className="flex items-center gap-2">
-            {proofUrl && (
+            {(downloadUrl || proofUrl) && (
               <a
-                href={proofUrl}
+                href={downloadUrl || proofUrl || '#'}
                 target="_blank"
                 rel="noopener noreferrer"
                 download={fileName}
@@ -89,11 +99,11 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
           </div>
         </div>
 
-        <div className="flex flex-1 items-center justify-center overflow-auto bg-slate-100 p-4">
+        <div className="modal-scroll-area flex flex-1 items-center justify-center bg-slate-100 p-4">
           {loading ? (
             <div className="flex flex-col items-center gap-2 py-16 text-sm text-slate-500">
               <Loader2 className="h-6 w-6 animate-spin text-emerald-700" />
-              <span>Loading encrypted proof…</span>
+              <span>Generating secure temporary link…</span>
             </div>
           ) : error ? (
             <div className="flex max-w-sm items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800">
@@ -118,6 +128,9 @@ export const PaymentProofViewerModal: React.FC<PaymentProofViewerModalProps> = (
                 src={proofUrl}
                 alt={title}
                 referrerPolicy="no-referrer"
+                onError={() =>
+                  setError('The temporary proof link expired or could not be loaded. Close and reopen to request a fresh signed link.')
+                }
                 className="max-h-[70vh] w-auto rounded-lg border border-slate-200 bg-white object-contain shadow-sm"
               />
             )

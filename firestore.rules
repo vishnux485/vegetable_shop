@@ -61,7 +61,9 @@ service cloud.firestore {
         'preOrderPrice', 'pre_order_price', 'subtotal', 'totalAmount', 'total_amount',
         'deliveryCharge', 'delivery_charge', 'discount', 'amount', 'paidAmount',
         'margin', 'profit', 'revenue', 'offerLabel', 'offer_label', 'paymentStatus',
-        'payment_status', 'paymentMethod', 'payment_method', 'utrNumber', 'utr_number'
+        'payment_status', 'paymentMethod', 'payment_method', 'utrNumber', 'utr_number',
+        'paymentProofId', 'paymentProofPublicId', 'paymentProofResourceType',
+        'paymentProofUploadedAt', 'paymentProofStatus'
       ]);
     }
 
@@ -231,7 +233,8 @@ service cloud.firestore {
           'customerEmail', 'deliveryAddress', 'deliveryInstructions', 'items', 'subtotal',
           'deliveryCharge', 'discount', 'totalAmount', 'paymentMethod', 'paymentStatus',
           'paymentVerified', 'orderStatus', 'razorpayOrderId', 'razorpayPaymentId',
-          'utrNumber', 'paymentProofId', 'paymentSubmittedAt', 'paymentRejectionReason',
+          'utrNumber', 'paymentProofId', 'paymentProofPublicId', 'paymentProofResourceType',
+          'paymentProofUploadedAt', 'paymentProofStatus', 'paymentSubmittedAt', 'paymentRejectionReason',
           'approvedByAdminId', 'approvedAt', 'processedByShopkeeperId', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -248,7 +251,11 @@ service cloud.firestore {
         (!('deliveryCharge' in data) || (data.deliveryCharge is number && data.deliveryCharge >= 0)) &&
         (!('discount' in data) || (data.discount is number && data.discount >= 0)) &&
         data.totalAmount is number && data.totalAmount >= 0 &&
-        data.paymentMethod in ['manual_upi', 'cod', 'razorpay'] &&
+        data.paymentMethod in ['manual_upi', 'manual_upi_qr', 'cod', 'razorpay'] &&
+        (!('paymentProofPublicId' in data) || (data.paymentProofPublicId is string && data.paymentProofPublicId.size() <= 200)) &&
+        (!('paymentProofResourceType' in data) || data.paymentProofResourceType in ['image']) &&
+        (!('paymentProofUploadedAt' in data) || (data.paymentProofUploadedAt is string && data.paymentProofUploadedAt.size() <= 64)) &&
+        (!('paymentProofStatus' in data) || data.paymentProofStatus in ['submitted', 'approved', 'rejected']) &&
         data.paymentStatus is string && data.paymentStatus.size() <= 48 &&
         data.paymentVerified is bool &&
         data.orderStatus is string && data.orderStatus.size() <= 48 &&
@@ -280,8 +287,9 @@ service cloud.firestore {
           'variantCode', 'packSize', 'productName', 'productImage', 'unit', 'quantity',
           'unitPrice', 'totalAmount', 'paymentMethod', 'paymentStatus', 'paymentVerified',
           'preOrderStatus', 'expectedCollectionDate', 'notes', 'razorpayOrderId',
-          'razorpayPaymentId', 'utrNumber', 'paymentProofId', 'paymentSubmittedAt',
-          'paymentRejectionReason', 'approvedByAdminId', 'approvedAt',
+          'razorpayPaymentId', 'utrNumber', 'paymentProofId', 'paymentProofPublicId',
+          'paymentProofResourceType', 'paymentProofUploadedAt', 'paymentProofStatus',
+          'paymentSubmittedAt', 'paymentRejectionReason', 'approvedByAdminId', 'approvedAt',
           'processedByShopkeeperId', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -291,6 +299,11 @@ service cloud.firestore {
         data.quantity is int && data.quantity >= 1 &&
         data.unitPrice is number && data.unitPrice >= 0 &&
         data.totalAmount is number && data.totalAmount >= 0 &&
+        (!('paymentMethod' in data) || data.paymentMethod in ['manual_upi', 'manual_upi_qr', 'cod', 'razorpay']) &&
+        (!('paymentProofPublicId' in data) || (data.paymentProofPublicId is string && data.paymentProofPublicId.size() <= 200)) &&
+        (!('paymentProofResourceType' in data) || data.paymentProofResourceType in ['image']) &&
+        (!('paymentProofUploadedAt' in data) || (data.paymentProofUploadedAt is string && data.paymentProofUploadedAt.size() <= 64)) &&
+        (!('paymentProofStatus' in data) || data.paymentProofStatus in ['submitted', 'approved', 'rejected']) &&
         data.paymentStatus is string && data.paymentStatus.size() <= 48 &&
         data.paymentVerified is bool &&
         data.preOrderStatus is string && data.preOrderStatus.size() <= 48 &&
@@ -326,7 +339,7 @@ service cloud.firestore {
         ]) &&
         isValidId(data.id) &&
         isValidId(data.customerUid) &&
-        data.paymentMethod in ['manual_upi', 'cod', 'razorpay'] &&
+        data.paymentMethod in ['manual_upi', 'manual_upi_qr', 'cod', 'razorpay'] &&
         data.amount is number && data.amount >= 0 &&
         data.currency == 'INR' &&
         data.paymentType in ['normal_order', 'pre_order_full'] &&
@@ -357,6 +370,8 @@ service cloud.firestore {
           'customerName', 'customerMobile', 'itemsSummary', 'itemsDetail',
           'expectedCollectionDate', 'amount', 'utrNumber', 'proofFileName',
           'proofStorageKey', 'proofDownloadUrl', 'proofMimeType', 'proofSizeBytes',
+          'paymentProofPublicId', 'paymentProofResourceType', 'paymentProofFormat',
+          'paymentProofUploadedAt', 'paymentProofStatus', 'paymentMethod',
           'status', 'rejectionReason', 'submittedAt', 'reviewedByAdminId',
           'reviewedByAdminName', 'reviewedAt', 'history', 'createdAt', 'updatedAt'
         ]) &&
@@ -367,6 +382,12 @@ service cloud.firestore {
         isValidId(data.customerUid) &&
         data.amount is number && data.amount > 0 &&
         data.utrNumber is string && data.utrNumber.size() >= 6 && data.utrNumber.size() <= 64 &&
+        (!('paymentMethod' in data) || data.paymentMethod in ['manual_upi', 'manual_upi_qr']) &&
+        (!('paymentProofPublicId' in data) || (data.paymentProofPublicId is string && data.paymentProofPublicId.size() <= 200)) &&
+        (!('paymentProofResourceType' in data) || data.paymentProofResourceType in ['image']) &&
+        (!('paymentProofFormat' in data) || (data.paymentProofFormat is string && data.paymentProofFormat.size() <= 16)) &&
+        (!('paymentProofUploadedAt' in data) || (data.paymentProofUploadedAt is string && data.paymentProofUploadedAt.size() <= 64)) &&
+        (!('paymentProofStatus' in data) || data.paymentProofStatus in ['submitted', 'approved', 'rejected']) &&
         data.status in ['Verification Pending', 'Approved', 'Rejected'] &&
         (!('history' in data) || (data.history is list && data.history.size() <= 30 && (data.history.size() == 0 || data.history[0] is map))) &&
         data.createdAt is timestamp &&
@@ -534,9 +555,15 @@ service cloud.firestore {
             incoming().paymentVerified == false &&
             incoming().totalAmount == existing().totalAmount &&
             incoming().items == existing().items &&
+            incoming().paymentMethod in ['manual_upi', 'manual_upi_qr'] &&
+            (!('paymentProofStatus' in incoming()) || incoming().paymentProofStatus == 'submitted') &&
             incoming().paymentStatus in ['Pending', 'Awaiting Payment', 'Verification Pending', 'Cancelled', 'Failed'] &&
             incoming().orderStatus in ['Pending', 'Awaiting Payment', 'Payment Verification Pending', 'Payment Cancelled', 'Payment Failed'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['utrNumber', 'paymentProofId', 'paymentSubmittedAt', 'paymentStatus', 'orderStatus', 'paymentRejectionReason', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'utrNumber', 'paymentProofId', 'paymentProofPublicId', 'paymentProofResourceType',
+              'paymentProofUploadedAt', 'paymentProofStatus', 'paymentMethod', 'paymentSubmittedAt',
+              'paymentStatus', 'orderStatus', 'paymentRejectionReason', 'updatedAt'
+            ]))
         );
       allow delete: if isValidId(orderId) && isAdmin();
     }
@@ -581,7 +608,15 @@ service cloud.firestore {
             incoming().paymentVerified == false &&
             incoming().totalAmount == existing().totalAmount &&
             incoming().quantity == existing().quantity &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['utrNumber', 'paymentProofId', 'paymentSubmittedAt', 'paymentStatus', 'preOrderStatus', 'paymentRejectionReason', 'updatedAt']))
+            (!('paymentMethod' in incoming()) || incoming().paymentMethod in ['manual_upi', 'manual_upi_qr']) &&
+            (!('paymentProofStatus' in incoming()) || incoming().paymentProofStatus == 'submitted') &&
+            incoming().paymentStatus in ['Pending', 'Awaiting Payment', 'Verification Pending', 'Cancelled', 'Failed'] &&
+            incoming().preOrderStatus in ['Pending', 'Awaiting Payment', 'Payment Verification Pending', 'Payment Cancelled', 'Payment Failed'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'utrNumber', 'paymentProofId', 'paymentProofPublicId', 'paymentProofResourceType',
+              'paymentProofUploadedAt', 'paymentProofStatus', 'paymentMethod', 'paymentSubmittedAt',
+              'paymentStatus', 'preOrderStatus', 'paymentRejectionReason', 'updatedAt'
+            ]))
         );
       allow delete: if isValidId(preOrderId) && isAdmin();
     }
@@ -628,6 +663,8 @@ service cloud.firestore {
       allow create: if isValidId(submissionId) && isSignedIn() && isValidPaymentVerification(incoming()) &&
         incoming().customerUid == request.auth.uid &&
         incoming().status == 'Verification Pending' &&
+        (!('paymentProofStatus' in incoming()) || incoming().paymentProofStatus == 'submitted') &&
+        (!('proofDownloadUrl' in incoming()) || incoming().proofDownloadUrl == '') &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(submissionId) && isAdmin() && isValidPaymentVerification(incoming()) &&

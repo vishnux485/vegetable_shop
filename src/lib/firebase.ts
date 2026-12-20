@@ -6,7 +6,6 @@ import {
   getDocFromServer,
   type Firestore,
 } from 'firebase/firestore';
-import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import appletConfig from '../../firebase-applet-config.json';
 
 interface ResolvedFirebaseConfig {
@@ -77,8 +76,6 @@ console.info('[FreshHarvest Firebase] Initialized', {
   authDomain: firebaseConfigSummary.authDomain,
   firestoreDatabaseId: firebaseConfigSummary.firestoreDatabaseId,
 });
-
-export const storage: FirebaseStorage = getStorage(app);
 
 /**
  * Creates a temporary secondary Firebase Auth instance so an Admin can create

@@ -153,7 +153,11 @@ export type PaymentStatus =
   | 'Cancelled'
   | 'Refunded';
 
-export type PaymentProviderMethod = 'manual_upi' | 'cod' | 'razorpay';
+export type PaymentProviderMethod = 'manual_upi' | 'manual_upi_qr' | 'cod' | 'razorpay';
+export type PaymentProofStatus = 'submitted' | 'approved' | 'rejected';
+
+export const isManualUpiMethod = (method?: string | null): boolean =>
+  method === 'manual_upi' || method === 'manual_upi_qr';
 
 export interface OrderItem {
   id: string;
@@ -204,6 +208,10 @@ export interface Order {
   razorpay_payment_id: string;
   utr_number?: string;
   payment_proof_id?: string;
+  payment_proof_public_id?: string;
+  payment_proof_resource_type?: 'image';
+  payment_proof_uploaded_at?: string;
+  payment_proof_status?: PaymentProofStatus;
   payment_submitted_at?: string;
   payment_rejection_reason?: string;
   approved_by_admin_id?: string | null;
@@ -278,6 +286,10 @@ export interface PreOrder {
   razorpay_payment_id: string;
   utr_number?: string;
   payment_proof_id?: string;
+  payment_proof_public_id?: string;
+  payment_proof_resource_type?: 'image';
+  payment_proof_uploaded_at?: string;
+  payment_proof_status?: PaymentProofStatus;
   payment_submitted_at?: string;
   payment_rejection_reason?: string;
   approved_by_admin_id?: string | null;
@@ -347,6 +359,12 @@ export interface PaymentVerificationSubmission {
   proof_download_url?: string;
   proof_mime_type: string;
   proof_size_bytes: number;
+  payment_method?: PaymentProviderMethod;
+  payment_proof_public_id?: string;
+  payment_proof_resource_type?: 'image';
+  payment_proof_format?: string;
+  payment_proof_uploaded_at?: string;
+  payment_proof_status?: PaymentProofStatus;
   status: 'Verification Pending' | 'Approved' | 'Rejected';
   rejection_reason: string;
   submitted_at: string;
