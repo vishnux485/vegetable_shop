@@ -53,6 +53,7 @@ import {
   adminDeleteProduct,
   adminDeleteVariant,
   adminImportLegacyBackupJson,
+  adminResetAllProductData,
   adminSaveCategory,
   adminSaveProduct,
   adminSaveStoreSettings,
@@ -199,6 +200,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   const [paymentSaving, setPaymentSaving] = useState(false);
   const [migrationBusy, setMigrationBusy] = useState(false);
   const [migrationResult, setMigrationResult] = useState<string | null>(null);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetProgress, setResetProgress] = useState('');
+  const [resetResult, setResetResult] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [orderBusyId, setOrderBusyId] = useState<string | null>(null);
 
@@ -466,7 +472,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
       },
       onHistory: setOrderHistory,
       onError: (err) => {
-        console.warn('[FreshHarvest Admin] Live order sync error:', err.message);
+        console.warn('[Sri Fresh Cuts Admin] Live order sync error:', err.message);
       },
     });
     return () => unsub();
@@ -749,7 +755,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     if (!editingProduct || productSaving || imageUploading) return;
     const code = (editingProduct.product_code || '').trim().toUpperCase();
     if (!code) {
-      showToast('err', 'Enter a unique Product ID (e.g. FH-001).');
+      showToast('err', 'Enter a unique Product ID (e.g. SFC-001).');
       return;
     }
     const unitQty = Number(editingProduct.selling_unit_qty);
@@ -1265,9 +1271,71 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `freshharvest-firestore-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `sri-fresh-cuts-firestore-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleResetAllProducts = async () => {
+    if (resetBusy || resetConfirmText.trim() !== 'DELETE ALL PRODUCTS') return;
+    setResetBusy(true);
+    setResetResult(null);
+    setResetProgress('Starting permanent product reset…');
+
+    try {
+      const { deletedCounts, cloudinaryProductPublicIds } = await adminResetAllProductData(
+        (msg) => setResetProgress(msg)
+      );
+
+      const totalDocs =
+        deletedCounts.products +
+        deletedCounts.productVariants +
+        deletedCounts.productCosts +
+        deletedCounts.shopkeeperProducts +
+        deletedCounts.shopkeeperVariants +
+        deletedCounts.categories;
+
+      const productAssetIds = cloudinaryProductPublicIds.filter(
+        (pid) => isCloudinaryPublicId(pid) && pid.startsWith('fresh-harvest/products/')
+      );
+
+      let cloudDeleted = 0;
+      let cloudFailed = 0;
+      if (productAssetIds.length > 0) {
+        setResetProgress(`Deleting ${productAssetIds.length} obsolete product image(s) from Cloudinary…`);
+        const outcomes = await Promise.allSettled(
+          productAssetIds.map((pid) => deleteCloudinaryImage(pid))
+        );
+        outcomes.forEach((o) => {
+          if (o.status === 'fulfilled' && o.value.deleted) {
+            cloudDeleted += 1;
+          } else {
+            cloudFailed += 1;
+          }
+        });
+      }
+
+      await loadAll();
+      setResetModalOpen(false);
+      setResetConfirmText('');
+
+      if (cloudFailed > 0) {
+        const msg = `Cleared ${totalDocs} Firestore record(s) (${deletedCounts.products} products, ${deletedCounts.productVariants} variants, ${deletedCounts.categories} categories). Cloudinary: ${cloudDeleted} deleted, ${cloudFailed} could not be deleted automatically — check server Cloudinary/Firebase Admin settings or remove remaining files in Cloudinary folder fresh-harvest/products.`;
+        setResetResult({ kind: 'warn', text: msg });
+        showToast('ok', `Cleared ${totalDocs} product record(s). Check Settings for Cloudinary note.`);
+      } else {
+        const msg = `Cleared ${totalDocs} Firestore record(s) (${deletedCounts.products} products, ${deletedCounts.productVariants} variants, ${deletedCounts.productCosts} costs, ${deletedCounts.shopkeeperProducts} shopkeeper products, ${deletedCounts.shopkeeperVariants} shopkeeper variants, ${deletedCounts.categories} categories) and ${cloudDeleted} Cloudinary product image(s).`;
+        setResetResult({ kind: 'ok', text: msg });
+        showToast('ok', 'All old product records permanently cleared.');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to clear product records.';
+      setResetResult({ kind: 'err', text: msg });
+      showToast('err', msg);
+    } finally {
+      setResetBusy(false);
+      setResetProgress('');
+    }
   };
 
   const exportCurrentReportCsv = () => {
@@ -1320,7 +1388,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
           <button type="button" onClick={onBackToStore} className="flex items-center gap-2 font-display text-lg font-bold text-slate-900">
             <Leaf className="h-5 w-5 text-emerald-700" />
-            <span>FreshHarvest</span>
+            <span>Sri Fresh Cuts</span>
           </button>
           <button type="button" onClick={() => setSidebarOpen(false)} className="text-slate-500 lg:hidden">
             <X className="h-5 w-5" />
@@ -1371,13 +1439,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
       {sidebarOpen && <div className="fixed inset-0 z-30 bg-slate-950/30 lg:hidden" onClick={() => setSidebarOpen(false)} />}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-20 flex h-16 items-center justify-between border-b border-slate-200 bg-white px-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={() => setSidebarOpen(true)} className="rounded-lg border border-slate-200 p-2 lg:hidden">
+        <header className="no-print sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 sm:px-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sign Out</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              className="rounded-lg border border-slate-200 p-2 lg:hidden shrink-0"
+              aria-label="Open navigation"
+            >
               <Menu className="h-4 w-4" />
             </button>
-            <p className="text-sm font-medium text-slate-500">
-              Admin Console <span className="text-slate-300">/</span>{' '}
+            <p className="truncate text-sm font-medium text-slate-500">
+              Admin <span className="text-slate-300">/</span>{' '}
               <span className="font-semibold text-slate-900 capitalize">{tab.replace('_', ' ')}</span>
             </p>
           </div>
@@ -1852,8 +1934,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   <tbody className="divide-y divide-slate-100">
                     {filteredProducts.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">
-                          No products match your search.
+                        <td colSpan={7} className="px-4 py-12 text-center text-sm text-slate-500">
+                          {products.length === 0 ? (
+                            <div className="mx-auto flex max-w-sm flex-col items-center gap-3">
+                              <p className="font-semibold text-slate-800">No products available yet.</p>
+                              <p className="text-xs text-slate-500">
+                                Add your first Sri Fresh Cuts product to publish it to the customer shopping page.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openProductEditor({
+                                    product_code: '',
+                                    product_name: '',
+                                    selling_unit_qty: 500,
+                                    selling_unit_measurement: 'gram',
+                                    stock_quantity: 0,
+                                    price: 0,
+                                    availability: 'available',
+                                    image_url: '',
+                                    image_public_id: '',
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                Add Product
+                              </button>
+                            </div>
+                          ) : (
+                            'No products match your search.'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -1945,7 +2056,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {categories.map((c) => (
+                    {categories.length === 0 ? (
+                      <tr>
+                        <td colSpan={3} className="px-4 py-10 text-center text-sm text-slate-500">
+                          No categories available yet. Add a category using the form.
+                        </td>
+                      </tr>
+                    ) : categories.map((c) => (
                       <tr key={c.id}>
                         <td className="px-4 py-3">
                           <p className="font-semibold text-slate-900">{c.category_name}</p>
@@ -2724,7 +2841,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   <label className="mb-1 block text-xs font-medium text-slate-700">Account / Shop Display Name</label>
                   <input
                     type="text"
-                    placeholder="e.g. FreshHarvest Market"
+                    placeholder="e.g. Sri Fresh Cuts"
                     value={upiSettingsDraft.display_name || ''}
                     onChange={(e) => setUpiSettingsDraft({ ...upiSettingsDraft, display_name: e.target.value })}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-700"
@@ -3033,6 +3150,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   </p>
                 )}
               </div>
+
+              <div className="space-y-4 rounded-xl border border-rose-200 bg-rose-50/40 p-6">
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-rose-900">Complete Product Reset</h2>
+                  <p className="mt-1 text-xs leading-relaxed text-rose-900/80">
+                    Permanently delete all old product records from Firestore (<code>products</code>, <code>productVariants</code>, <code>productCosts</code>, <code>shopkeeperProducts</code>, <code>shopkeeperVariants</code>, and <code>categories</code>) and remove obsolete product images in Cloudinary (<code>fresh-harvest/products</code>). User accounts, Admin/Shopkeeper access, store settings, and UPI QR assets are never deleted.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={resetBusy}
+                    onClick={() => {
+                      setResetConfirmText('');
+                      setResetModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-2 rounded-lg bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    <span>Clear All Products &amp; Categories</span>
+                  </button>
+                </div>
+                {resetResult && (
+                  <p
+                    className={`rounded-lg border px-3 py-2 text-xs leading-relaxed ${
+                      resetResult.kind === 'ok'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                        : resetResult.kind === 'warn'
+                        ? 'border-amber-200 bg-amber-50 text-amber-900'
+                        : 'border-rose-200 bg-rose-50 text-rose-800'
+                    }`}
+                  >
+                    {resetResult.text}
+                  </p>
+                )}
+              </div>
             </div>
           )}
         </main>
@@ -3048,10 +3201,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Product ID (Unique, e.g. FH-001)</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Product ID (Unique, e.g. SFC-001)</label>
                 <input
                   required
-                  placeholder="FH-001"
+                  placeholder="SFC-001"
                   value={editingProduct.product_code || ''}
                   onChange={(e) => setEditingProduct({ ...editingProduct, product_code: e.target.value.toUpperCase() })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm uppercase outline-none focus:border-emerald-700"
@@ -3647,6 +3800,71 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                 className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {resetModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-rose-900">
+                  Permanently Clear All Products?
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  This permanently deletes every document in <strong>products</strong>, <strong>productVariants</strong>, <strong>productCosts</strong>, <strong>shopkeeperProducts</strong>, <strong>shopkeeperVariants</strong>, and <strong>categories</strong>, plus obsolete product image files in Cloudinary.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => setResetModalOpen(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+                aria-label="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900">
+              Preserved: Auth users, Admin &amp; Shopkeeper accounts, store &amp; UPI QR settings, Cloudinary config, and Product Management tools.
+            </p>
+            <div className="mt-4">
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                Type <span className="font-mono font-bold text-rose-700">DELETE ALL PRODUCTS</span> to confirm
+              </label>
+              <input
+                type="text"
+                autoComplete="off"
+                disabled={resetBusy}
+                value={resetConfirmText}
+                onChange={(e) => setResetConfirmText(e.target.value)}
+                placeholder="DELETE ALL PRODUCTS"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs outline-none focus:border-rose-600"
+              />
+            </div>
+            {resetProgress && (
+              <p className="mt-3 text-xs font-medium text-slate-600">{resetProgress}</p>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => setResetModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={resetBusy || resetConfirmText.trim() !== 'DELETE ALL PRODUCTS'}
+                onClick={handleResetAllProducts}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{resetBusy ? 'Clearing…' : 'Delete Permanently'}</span>
               </button>
             </div>
           </div>

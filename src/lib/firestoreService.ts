@@ -81,26 +81,55 @@ export const DEFAULT_ADMIN_EMAIL = 'admin@mail.com';
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'vishnux485@gmail.com';
 
 const DEFAULT_STORE_SETTINGS: StoreSettings = {
-  store_name: 'FreshHarvest Market',
-  contact_phone: '',
-  contact_email: '',
-  store_address: '',
+  store_name: 'Sri Fresh Cuts',
+  contact_phone: '9843954267',
+  contact_email: 'support @sethuinstituteoftechnology',
+  store_address: 'Puloor, Kariapatti',
   pickup_hours: 'Mon – Sun, 6:30 AM – 8:30 PM',
   low_stock_threshold: 15,
   delivery_charge: 0,
   free_delivery_threshold: 0,
-  cod_enabled: true,
+  cod_enabled: false,
   razorpay_configured: false,
   manual_upi_enabled: true,
 };
 
+const LEGACY_STORE_PATTERN = /fresh\s*harvest/i;
+const LEGACY_CONTACT_EMAIL_PATTERN = /freshharvest\.local/i;
+const LEGACY_PHONE_PATTERN = /98400\s*12345/;
+const LEGACY_ADDRESS_PATTERN = /koramangala|42\s*green\s*market/i;
+
+function normalizeStoreName(value: unknown): string {
+  const raw = String(value || '').trim();
+  if (!raw || LEGACY_STORE_PATTERN.test(raw)) return DEFAULT_STORE_SETTINGS.store_name;
+  return raw;
+}
+
+function normalizeContactPhone(value: unknown): string {
+  const raw = String(value || '').trim();
+  if (!raw || LEGACY_PHONE_PATTERN.test(raw)) return DEFAULT_STORE_SETTINGS.contact_phone;
+  return raw;
+}
+
+function normalizeContactEmail(value: unknown): string {
+  const raw = String(value || '').trim();
+  if (!raw || LEGACY_CONTACT_EMAIL_PATTERN.test(raw)) return DEFAULT_STORE_SETTINGS.contact_email;
+  return raw;
+}
+
+function normalizeStoreAddress(value: unknown): string {
+  const raw = String(value || '').trim();
+  if (!raw || LEGACY_ADDRESS_PATTERN.test(raw)) return DEFAULT_STORE_SETTINGS.store_address;
+  return raw;
+}
+
 const DEFAULT_UPI_SETTINGS: ManualUpiSettings = {
   enabled: true,
   upi_id: '',
-  display_name: 'FreshHarvest Market',
+  display_name: 'Sri Fresh Cuts',
   qr_image_url: '',
   instructions:
-    'Scan the QR code using Google Pay, PhonePe, Paytm, or any UPI app. Pay the exact order amount, then enter your 12-digit UTR number and upload the confirmation screenshot.',
+    'Scan the QR code using Google Pay, PhonePe, Paytm, or any UPI app. Pay the exact order amount, then enter your 12-digit UTR number.',
   updated_at: new Date().toISOString(),
 };
 
@@ -227,7 +256,7 @@ async function fetchDocFresh(ref: ReturnType<typeof doc>, forceServer: boolean) 
       return getDocFromServer(ref);
     }
     console.warn(
-      `[FreshHarvest Auth] getDocFromServer failed for ${ref.path}; falling back to getDoc:`,
+      `[Sri Fresh Cuts Auth] getDocFromServer failed for ${ref.path}; falling back to getDoc:`,
       serverErr
     );
     return getDoc(ref);
@@ -270,7 +299,7 @@ async function resolveSessionUserWithDiagnostics(
   } catch (err) {
     claimRole = undefined;
     diagnostics.claimError = err instanceof Error ? err.message : String(err);
-    console.warn('[FreshHarvest Auth] Failed to read ID token claims:', err);
+    console.warn('[Sri Fresh Cuts Auth] Failed to read ID token claims:', err);
   }
 
   // 2. Check verified reserved admin emails (ONLY trusted when emailVerified === true)
@@ -297,12 +326,12 @@ async function resolveSessionUserWithDiagnostics(
         } else {
           diagnostics.adminAccountInactive = true;
           console.warn(
-            `[FreshHarvest Auth] Document ${diagnostics.checkedAdminPath} exists but accountStatus is "${accountStatus}".`
+            `[Sri Fresh Cuts Auth] Document ${diagnostics.checkedAdminPath} exists but accountStatus is "${accountStatus}".`
           );
         }
       } else {
         console.warn(
-          `[FreshHarvest Auth] No document found at ${diagnostics.checkedAdminPath} in database "${firebaseConfigSummary.firestoreDatabaseId}".`
+          `[Sri Fresh Cuts Auth] No document found at ${diagnostics.checkedAdminPath} in database "${firebaseConfigSummary.firestoreDatabaseId}".`
         );
       }
       diagnostics.adminDocExists = adminSnap.exists();
@@ -316,7 +345,7 @@ async function resolveSessionUserWithDiagnostics(
       const adminLookupError = code ? `${code}: ${msg}` : msg;
       diagnostics.adminLookupError = adminLookupError;
       console.error(
-        `[FreshHarvest Auth] Failed reading ${diagnostics.checkedAdminPath} from database "${firebaseConfigSummary.firestoreDatabaseId}":`,
+        `[Sri Fresh Cuts Auth] Failed reading ${diagnostics.checkedAdminPath} from database "${firebaseConfigSummary.firestoreDatabaseId}":`,
         { code, message: msg, uid, email: firebaseUser.email }
       );
     }
@@ -337,13 +366,13 @@ async function resolveSessionUserWithDiagnostics(
         role = 'customer';
       }
     } catch (err) {
-      console.warn('[FreshHarvest Auth] Failed reading shopkeepers registry:', err);
+      console.warn('[Sri Fresh Cuts Auth] Failed reading shopkeepers registry:', err);
       role = 'customer';
     }
   }
 
   diagnostics.resolvedRole = role;
-  console.info('[FreshHarvest Auth] Role resolved:', diagnostics);
+  console.info('[Sri Fresh Cuts Auth] Role resolved:', diagnostics);
 
   // 5. Read user profile
   try {
@@ -352,7 +381,7 @@ async function resolveSessionUserWithDiagnostics(
       userDoc = profileSnap.data();
     }
   } catch (err) {
-    console.warn('[FreshHarvest Auth] Could not read users profile doc:', err);
+    console.warn('[Sri Fresh Cuts Auth] Could not read users profile doc:', err);
     userDoc = null;
   }
 
@@ -409,7 +438,7 @@ export async function loginWithPortal(
   }
 
   if (portal === 'admin' && session.role !== 'admin') {
-    console.warn('[FreshHarvest Auth] Admin login denied after role check:', diagnostics);
+    console.warn('[Sri Fresh Cuts Auth] Admin login denied after role check:', diagnostics);
     await signOut(auth);
 
     if (diagnostics.adminAccountInactive) {
@@ -430,7 +459,7 @@ export async function loginWithPortal(
     );
   }
   if (portal === 'shopkeeper' && session.role !== 'shopkeeper' && session.role !== 'admin') {
-    console.warn('[FreshHarvest Auth] Shopkeeper login denied after role check:', {
+    console.warn('[Sri Fresh Cuts Auth] Shopkeeper login denied after role check:', {
       uid: cred.user.uid,
       email: cred.user.email,
       resolvedRole: session.role,
@@ -1033,15 +1062,15 @@ export async function fetchStoreSettings(): Promise<StoreSettings> {
     if (!snap.exists()) return DEFAULT_STORE_SETTINGS;
     const d = snap.data();
     return {
-      store_name: String(d.storeName || DEFAULT_STORE_SETTINGS.store_name),
-      contact_phone: String(d.contactPhone || ''),
-      contact_email: String(d.contactEmail || ''),
-      store_address: String(d.storeAddress || ''),
+      store_name: normalizeStoreName(d.storeName),
+      contact_phone: normalizeContactPhone(d.contactPhone),
+      contact_email: normalizeContactEmail(d.contactEmail),
+      store_address: normalizeStoreAddress(d.storeAddress),
       pickup_hours: String(d.pickupHours || DEFAULT_STORE_SETTINGS.pickup_hours),
       low_stock_threshold: Number(d.lowStockThreshold ?? 15),
       delivery_charge: Number(d.deliveryCharge ?? 0),
       free_delivery_threshold: Number(d.freeDeliveryThreshold ?? 0),
-      cod_enabled: d.codEnabled !== false,
+      cod_enabled: false,
       razorpay_configured: false,
       manual_upi_enabled: d.manualUpiEnabled !== false,
     };
@@ -1058,7 +1087,7 @@ export async function fetchUpiSettings(): Promise<ManualUpiSettings> {
     return {
       enabled: d.enabled !== false,
       upi_id: String(d.upiId || ''),
-      display_name: String(d.displayName || 'FreshHarvest Market'),
+      display_name: normalizeStoreName(d.displayName),
       qr_image_url: String(d.qrImageUrl || ''),
       qr_public_id: String(d.qrPublicId || ''),
       instructions: String(d.instructions || DEFAULT_UPI_SETTINGS.instructions),
@@ -2487,7 +2516,7 @@ export async function adminSaveProduct(
   const prodId = existingId || makeDocId('prd');
   const rawCode = (input.product_code || input.existingCode || '').trim().toUpperCase().slice(0, 32);
   if (!rawCode) {
-    throw new Error('Please enter a unique Product ID (for example: FH-001).');
+    throw new Error('Please enter a unique Product ID (for example: SFC-001).');
   }
   if (!/^[A-Z0-9_-]{2,32}$/.test(rawCode)) {
     throw new Error('Product ID can only contain letters, numbers, hyphens, and underscores.');
@@ -2666,6 +2695,78 @@ export async function adminDeleteProduct(productId: string): Promise<void> {
   batch.delete(doc(db, 'productCosts', productId));
   batch.delete(doc(db, 'shopkeeperProducts', productId));
   await batch.commit();
+}
+
+export interface ProductResetResult {
+  deletedCounts: {
+    products: number;
+    productVariants: number;
+    productCosts: number;
+    shopkeeperProducts: number;
+    shopkeeperVariants: number;
+    categories: number;
+  };
+  cloudinaryProductPublicIds: string[];
+}
+
+export async function adminResetAllProductData(
+  onProgress?: (message: string) => void
+): Promise<ProductResetResult> {
+  const publicIdSet = new Set<string>();
+  const deletedCounts = {
+    products: 0,
+    productVariants: 0,
+    productCosts: 0,
+    shopkeeperProducts: 0,
+    shopkeeperVariants: 0,
+    categories: 0,
+  };
+
+  const purgeCollection = async (
+    colName: keyof ProductResetResult['deletedCounts'],
+    collectImageIds: boolean
+  ) => {
+    let total = 0;
+    while (true) {
+      const snap = await getDocs(query(collection(db, colName), limit(300)));
+      if (snap.empty) break;
+
+      const batch = writeBatch(db);
+      snap.docs.forEach((docSnap) => {
+        if (collectImageIds) {
+          const pid = docSnap.data()?.imagePublicId;
+          if (typeof pid === 'string' && pid.trim().startsWith('fresh-harvest/products/')) {
+            publicIdSet.add(pid.trim());
+          }
+        }
+        batch.delete(docSnap.ref);
+      });
+      await batch.commit();
+      total += snap.size;
+      onProgress?.(`Deleted ${total} record(s) from ${colName}…`);
+
+      if (snap.size < 300) break;
+    }
+    deletedCounts[colName] = total;
+  };
+
+  onProgress?.('Clearing product variants…');
+  await purgeCollection('productVariants', true);
+  onProgress?.('Clearing products…');
+  await purgeCollection('products', true);
+  onProgress?.('Clearing product cost records…');
+  await purgeCollection('productCosts', false);
+  onProgress?.('Clearing shopkeeper product mirrors…');
+  await purgeCollection('shopkeeperProducts', false);
+  onProgress?.('Clearing shopkeeper variant mirrors…');
+  await purgeCollection('shopkeeperVariants', false);
+  onProgress?.('Clearing categories…');
+  await purgeCollection('categories', false);
+
+  return {
+    deletedCounts,
+    cloudinaryProductPublicIds: Array.from(publicIdSet),
+  };
 }
 
 export async function adminCreateVariant(
@@ -3541,7 +3642,7 @@ export async function adminSaveStoreSettings(settings: Partial<StoreSettings>): 
   await setDoc(
     doc(db, 'settings', 'store'),
     {
-      storeName: (settings.store_name || 'FreshHarvest Market').trim().slice(0, 120),
+      storeName: (settings.store_name || 'Sri Fresh Cuts').trim().slice(0, 120),
       contactPhone: (settings.contact_phone || '').trim().slice(0, 40),
       contactEmail: (settings.contact_email || '').trim().slice(0, 200),
       storeAddress: (settings.store_address || '').trim().slice(0, 500),
@@ -3549,7 +3650,7 @@ export async function adminSaveStoreSettings(settings: Partial<StoreSettings>): 
       lowStockThreshold: Math.max(1, Math.floor(Number(settings.low_stock_threshold ?? 15))),
       deliveryCharge: roundMoney(Number(settings.delivery_charge ?? 0)),
       freeDeliveryThreshold: roundMoney(Number(settings.free_delivery_threshold ?? 0)),
-      codEnabled: settings.cod_enabled !== false,
+      codEnabled: false,
       manualUpiEnabled: settings.manual_upi_enabled !== false,
       updatedAt: serverTimestamp(),
     },

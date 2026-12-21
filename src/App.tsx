@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
 import { AdminPortal } from './components/AdminPortal';
@@ -10,48 +10,89 @@ import { resolveSessionUser, signOutUser } from './lib/firestoreService';
 import type { AuthSessionUser, UserRole } from './types';
 
 type ActiveRoute =
-  | { view: 'customer' }
   | { view: 'auth'; portal: UserRole; mode: AuthMode }
+  | { view: 'customer' }
   | { view: 'shopkeeper' }
   | { view: 'admin' };
+
+const LOGIN_ROUTE: ActiveRoute = { view: 'auth', portal: 'customer', mode: 'login' };
+
+function routeForRole(role: UserRole): ActiveRoute {
+  if (role === 'admin') return { view: 'admin' };
+  if (role === 'shopkeeper') return { view: 'shopkeeper' };
+  return { view: 'customer' };
+}
 
 export default function App() {
   const [user, setUser] = useState<AuthSessionUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [route, setRoute] = useState<ActiveRoute>({ view: 'customer' });
+  const [route, setRoute] = useState<ActiveRoute>(LOGIN_ROUTE);
+  const [sessionEpoch, setSessionEpoch] = useState(0);
+  const userRef = useRef<AuthSessionUser | null>(null);
+  const lastUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!firebaseUser) {
+        const hadSession = lastUidRef.current !== null;
+        lastUidRef.current = null;
+        userRef.current = null;
         setUser(null);
+        setRoute(LOGIN_ROUTE);
+        if (hadSession) {
+          setSessionEpoch((e) => e + 1);
+          window.history.replaceState({ sfcView: 'login' }, '', window.location.pathname);
+        }
         setAuthReady(true);
         return;
       }
+
       try {
         const resolved = await resolveSessionUser(firebaseUser);
         if (resolved.status === 'inactive') {
           await signOutUser();
+          lastUidRef.current = null;
+          userRef.current = null;
           setUser(null);
-        } else {
-          setUser(resolved);
-          setRoute((prev) => {
-            if (prev.view === 'auth') {
-              if (
-                prev.portal === 'customer' ||
-                resolved.role === prev.portal ||
-                (prev.portal === 'shopkeeper' && resolved.role === 'admin')
-              ) {
-                if (resolved.role === 'admin') return { view: 'admin' };
-                if (resolved.role === 'shopkeeper') return { view: 'shopkeeper' };
-                return { view: 'customer' };
-              }
-            }
-            return prev;
-          });
+          setRoute(LOGIN_ROUTE);
+          setSessionEpoch((e) => e + 1);
+          window.history.replaceState({ sfcView: 'login' }, '', window.location.pathname);
+          return;
         }
+
+        const switchedAccount = lastUidRef.current !== null && lastUidRef.current !== resolved.id;
+        lastUidRef.current = resolved.id;
+        userRef.current = resolved;
+        setUser(resolved);
+        if (switchedAccount) {
+          setSessionEpoch((e) => e + 1);
+        }
+
+        setRoute((prev) => {
+          if (prev.view === 'auth' || switchedAccount) {
+            const next = routeForRole(resolved.role);
+            window.history.replaceState({ sfcView: next.view }, '', window.location.pathname);
+            return next;
+          }
+          if (prev.view === 'admin' && resolved.role !== 'admin') {
+            return routeForRole(resolved.role);
+          }
+          if (prev.view === 'shopkeeper' && resolved.role !== 'shopkeeper' && resolved.role !== 'admin') {
+            return routeForRole(resolved.role);
+          }
+          return prev;
+        });
       } catch (err) {
-        console.error('Failed to resolve Firebase session:', err);
+        console.error('[Sri Fresh Cuts Auth] Failed to resolve Firebase session:', err);
+        lastUidRef.current = null;
+        userRef.current = null;
         setUser(null);
+        setRoute(LOGIN_ROUTE);
+        setSessionEpoch((e) => e + 1);
       } finally {
         setAuthReady(true);
       }
@@ -59,70 +100,112 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
+  // Prevent browser Back navigation from exposing protected pages after logout
+  useEffect(() => {
+    const handlePopState = () => {
+      if (!userRef.current) {
+        setRoute(LOGIN_ROUTE);
+        window.history.replaceState({ sfcView: 'login' }, '', window.location.pathname);
+        return;
+      }
+      const next = routeForRole(userRef.current.role);
+      setRoute(next);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const handleLogout = async () => {
     try {
       await signOutUser();
     } catch {
-      // ignore sign-out errors
+      // Proceed to clear UI state even if network sign-out returns an error
     }
+    lastUidRef.current = null;
+    userRef.current = null;
     setUser(null);
-    setRoute({ view: 'customer' });
+    setSessionEpoch((e) => e + 1);
+    setRoute(LOGIN_ROUTE);
+    window.history.replaceState({ sfcView: 'login' }, '', window.location.pathname);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleAuthSuccess = (signedInUser: AuthSessionUser) => {
+    const switchedAccount = lastUidRef.current !== null && lastUidRef.current !== signedInUser.id;
+    lastUidRef.current = signedInUser.id;
+    userRef.current = signedInUser;
+    setUser(signedInUser);
+    if (switchedAccount) {
+      setSessionEpoch((e) => e + 1);
+    }
+    const next = routeForRole(signedInUser.role);
+    setRoute(next);
+    window.history.replaceState({ sfcView: next.view }, '', window.location.pathname);
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const openPortal = (portal: UserRole) => {
+    const current = userRef.current;
+    if (!current) {
+      setRoute({ view: 'auth', portal, mode: 'login' });
+      return;
+    }
     if (portal === 'customer') {
       setRoute({ view: 'customer' });
       return;
     }
-    if (user?.role === portal || (portal === 'shopkeeper' && user?.role === 'admin')) {
+    if (current.role === portal || (portal === 'shopkeeper' && current.role === 'admin')) {
       setRoute({ view: portal });
       return;
     }
     setRoute({ view: 'auth', portal, mode: 'login' });
   };
 
+  // Wait for Firebase Authentication state to resolve before rendering Login/Sign Out or any protected view
   if (!authReady) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-slate-50 text-slate-600">
         <Loader2 className="h-7 w-7 animate-spin text-emerald-700" />
-        <p className="text-sm font-medium">Loading FreshHarvest…</p>
+        <p className="text-sm font-medium">Loading Sri Fresh Cuts…</p>
       </div>
     );
   }
 
-  if (route.view === 'auth') {
+  // Strictly block unauthenticated access to any protected page — Login is always the first page
+  if (!user || route.view === 'auth') {
+    const portal: UserRole = route.view === 'auth' ? route.portal : 'customer';
+    const mode: AuthMode = route.view === 'auth' ? route.mode : 'login';
     return (
       <AuthView
-        portal={route.portal}
-        initialMode={route.mode}
-        onBack={() => setRoute({ view: 'customer' })}
-        onSwitchPortal={(portal) => setRoute({ view: 'auth', portal, mode: 'login' })}
-        onSuccess={(signedInUser) => {
-          setUser(signedInUser);
-          if (signedInUser.role === 'admin') setRoute({ view: 'admin' });
-          else if (signedInUser.role === 'shopkeeper') setRoute({ view: 'shopkeeper' });
-          else setRoute({ view: 'customer' });
+        portal={portal}
+        initialMode={mode}
+        onBack={() => {
+          if (user) {
+            setRoute(routeForRole(user.role));
+          } else {
+            setRoute(LOGIN_ROUTE);
+          }
         }}
+        onSwitchPortal={(nextPortal) => setRoute({ view: 'auth', portal: nextPortal, mode: 'login' })}
+        onSuccess={handleAuthSuccess}
       />
     );
   }
 
   if (route.view === 'admin') {
-    if (!user || user.role !== 'admin') {
+    if (user.role !== 'admin') {
       return (
         <AuthView
           portal="admin"
-          onBack={() => setRoute({ view: 'customer' })}
-          onSwitchPortal={(portal) => setRoute({ view: 'auth', portal, mode: 'login' })}
-          onSuccess={(u) => {
-            setUser(u);
-            setRoute({ view: u.role });
-          }}
+          onBack={() => setRoute(routeForRole(user.role))}
+          onSwitchPortal={(nextPortal) => setRoute({ view: 'auth', portal: nextPortal, mode: 'login' })}
+          onSuccess={handleAuthSuccess}
         />
       );
     }
     return (
       <AdminPortal
+        key={`admin-${sessionEpoch}-${user.id}`}
         user={user}
         onLogout={handleLogout}
         onBackToStore={() => setRoute({ view: 'customer' })}
@@ -131,21 +214,19 @@ export default function App() {
   }
 
   if (route.view === 'shopkeeper') {
-    if (!user || (user.role !== 'shopkeeper' && user.role !== 'admin')) {
+    if (user.role !== 'shopkeeper' && user.role !== 'admin') {
       return (
         <AuthView
           portal="shopkeeper"
-          onBack={() => setRoute({ view: 'customer' })}
-          onSwitchPortal={(portal) => setRoute({ view: 'auth', portal, mode: 'login' })}
-          onSuccess={(u) => {
-            setUser(u);
-            setRoute({ view: u.role });
-          }}
+          onBack={() => setRoute(routeForRole(user.role))}
+          onSwitchPortal={(nextPortal) => setRoute({ view: 'auth', portal: nextPortal, mode: 'login' })}
+          onSuccess={handleAuthSuccess}
         />
       );
     }
     return (
       <ShopkeeperPortal
+        key={`shopkeeper-${sessionEpoch}-${user.id}`}
         user={user}
         onLogout={handleLogout}
         onBackToStore={() => setRoute({ view: 'customer' })}
@@ -155,8 +236,12 @@ export default function App() {
 
   return (
     <CustomerPortal
+      key={`customer-${sessionEpoch}-${user.id}`}
       user={user}
-      onUserUpdated={(updated) => setUser(updated)}
+      onUserUpdated={(updated) => {
+        userRef.current = updated;
+        setUser(updated);
+      }}
       onRequireAuth={(portal, mode: AuthMode = 'login') => setRoute({ view: 'auth', portal, mode })}
       onLogout={handleLogout}
       onOpenPortal={openPortal}

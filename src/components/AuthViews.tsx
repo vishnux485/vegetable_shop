@@ -1,12 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   CheckCircle2,
   Eye,
   EyeOff,
   KeyRound,
   Leaf,
+  Loader2,
   Lock,
+  LogIn,
   ShieldCheck,
   Store,
   User,
@@ -47,7 +48,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   portal,
   initialMode = 'login',
   onSuccess,
-  onBack,
+  onBack: _onBack,
   onSwitchPortal,
 }) => {
   const resolveInitialMode = (p: UserRole, m: AuthMode): 'login' | 'register' | 'register-admin' => {
@@ -73,6 +74,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [duplicateEmailPrompt, setDuplicateEmailPrompt] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
+  const submitLockRef = useRef(false);
+  const emailInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setError(null);
@@ -105,6 +108,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || loading) return;
     setError(null);
     setInfo(null);
     setDuplicateEmailPrompt(false);
@@ -114,6 +118,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         setError('Please enter a valid email address.');
         return;
       }
+      submitLockRef.current = true;
       setLoading(true);
       try {
         await sendResetPassword(email);
@@ -121,6 +126,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       } catch (err) {
         setError(extractFriendlyError(err, 'Unable to send reset email.'));
       } finally {
+        submitLockRef.current = false;
         setLoading(false);
       }
       return;
@@ -159,6 +165,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         return;
       }
 
+      submitLockRef.current = true;
       setLoading(true);
       try {
         const signedIn = await registerAdminAccount({
@@ -182,6 +189,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           setError(extractFriendlyError(err, 'Unable to register administrator account.'));
         }
       } finally {
+        submitLockRef.current = false;
         setLoading(false);
       }
       return;
@@ -198,6 +206,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
     }
 
+    submitLockRef.current = true;
     setLoading(true);
     try {
       let signedIn: AuthSessionUser;
@@ -219,6 +228,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
     } catch (err) {
       setError(extractFriendlyError(err, 'Authentication failed.'));
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
     }
   };
@@ -250,29 +260,64 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const Icon = portalMeta.icon;
   const isAnyRegister = mode === 'register' || mode === 'register-admin';
 
+  const handleTopLeftLogin = () => {
+    setMode('login');
+    setError(null);
+    setInfo(null);
+    setDuplicateEmailPrompt(false);
+    window.setTimeout(() => emailInputRef.current?.focus(), 0);
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-8 sm:px-6 lg:flex lg:items-center lg:justify-center">
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      {/* Top Bar with Prominent Top-Left Login Button */}
+      <header className="sticky top-0 z-20 border-b border-slate-200/90 bg-white/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={handleTopLeftLogin}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 whitespace-nowrap shrink-0"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span>Login</span>
+            </button>
+            <div className="flex items-center gap-1.5 font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
+              <Leaf className="h-5 w-5 text-emerald-700 shrink-0" />
+              <span>Sri Fresh Cuts</span>
+            </div>
+          </div>
+          <div className="hidden items-center gap-4 text-xs font-medium text-slate-600 sm:flex">
+            {(['customer', 'shopkeeper', 'admin'] as UserRole[]).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => onSwitchPortal(p)}
+                className={`capitalize underline-offset-4 transition-colors ${
+                  portal === p ? 'text-emerald-800 font-semibold underline' : 'hover:text-emerald-700'
+                }`}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+
+      <div className="flex flex-1 items-center justify-center px-4 py-8 sm:px-6">
       <div className="mx-auto grid w-full max-w-4xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm lg:grid-cols-12">
         {/* Left Editorial Panel */}
         <div className="relative hidden flex-col justify-between bg-emerald-900 p-10 text-white lg:col-span-5 lg:flex">
           <div>
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-200 transition-colors hover:text-white"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to storefront
-            </button>
-            <div className="mt-10 flex items-center gap-2">
+            <div className="flex items-center gap-2">
               <Leaf className="h-6 w-6 text-emerald-300" />
-              <span className="font-display text-xl font-bold tracking-tight">FreshHarvest</span>
+              <span className="font-display text-xl font-bold tracking-tight">Sri Fresh Cuts</span>
             </div>
             <h2 className="mt-6 font-display text-3xl font-semibold leading-tight text-balance">
               Fresh produce from harvest table to pickup counter.
             </h2>
             <p className="mt-4 text-sm leading-relaxed text-emerald-100/90">
-              One connected Firebase system linking customer shopping, advance full-payment pre-orders, price-free shopkeeper fulfillment, and admin control.
+              Sign in to browse fresh vegetables, place UPI orders, track status live, or manage store fulfillment.
             </p>
           </div>
           <div className="space-y-3 border-t border-white/15 pt-6 text-xs text-emerald-100/80">
@@ -300,15 +345,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         {/* Right Form Panel */}
         <div className="p-6 sm:p-10 lg:col-span-7">
-          <div className="mb-6 flex items-center justify-between lg:hidden">
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Storefront
-            </button>
+          <div className="mb-6 flex items-center justify-between sm:hidden">
+            <span className="text-xs font-medium text-slate-500">Switch portal</span>
             <div className="flex gap-3 text-xs font-medium">
               {(['customer', 'shopkeeper', 'admin'] as UserRole[]).map((p) => (
                 <button
@@ -370,6 +408,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Email Address</label>
               <input
+                ref={emailInputRef}
                 type="email"
                 required
                 maxLength={200}
@@ -534,17 +573,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-50"
+              aria-busy={loading}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading
-                ? 'Please wait…'
-                : mode === 'register-admin'
-                ? 'Register Admin'
-                : mode === 'register'
-                ? 'Create Account'
-                : mode === 'forgot'
-                ? 'Send Reset Link'
-                : 'Sign In'}
+              {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+              <span>
+                {loading
+                  ? 'Signing in…'
+                  : mode === 'register-admin'
+                  ? 'Register Admin'
+                  : mode === 'register'
+                  ? 'Create Account'
+                  : mode === 'forgot'
+                  ? 'Send Reset Link'
+                  : 'Sign In'}
+              </span>
             </button>
           </form>
 
@@ -610,6 +653,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </p>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

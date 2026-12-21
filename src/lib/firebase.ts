@@ -71,7 +71,7 @@ export const db: Firestore =
     ? getFirestore(app, resolvedConfig.firestoreDatabaseId)
     : getFirestore(app);
 
-console.info('[FreshHarvest Firebase] Initialized', {
+console.info('[Sri Fresh Cuts Firebase] Initialized', {
   projectId: firebaseConfigSummary.projectId,
   authDomain: firebaseConfigSummary.authDomain,
   firestoreDatabaseId: firebaseConfigSummary.firestoreDatabaseId,

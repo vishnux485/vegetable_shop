@@ -156,7 +156,7 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
             className="flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-900"
           >
             <Leaf className="h-5 w-5 text-emerald-700" />
-            <span>FreshHarvest</span>
+            <span>Sri Fresh Cuts</span>
           </button>
           <button
             type="button"
@@ -215,21 +215,30 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur-sm sm:px-6">
-          <div className="flex items-center gap-3">
+        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-sm sm:px-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sign Out</span>
+            </button>
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-700 lg:hidden"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-700 lg:hidden shrink-0"
               aria-label="Open navigation"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <h1 className="font-display text-lg font-bold text-slate-900 sm:text-xl">
+            <h1 className="truncate font-display text-base font-bold text-slate-900 sm:text-xl">
               {tab === 'search' ? 'Search Orders' : 'Completed Orders'}
             </h1>
           </div>
-          <span className="text-xs font-medium text-slate-500">Order Fulfillment Only</span>
+          <span className="hidden text-xs font-medium text-slate-500 sm:inline">Shopkeeper</span>
         </header>
 
         {toast && (

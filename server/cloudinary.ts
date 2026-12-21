@@ -454,7 +454,7 @@ export async function handleCloudinaryDelete(
     return {
       status: 400,
       body: {
-        error: 'Invalid Cloudinary publicId. Only FreshHarvest product and payment-qr assets can be deleted.',
+        error: 'Invalid Cloudinary publicId. Only Sri Fresh Cuts product and payment-qr assets can be deleted.',
         code: 'INVALID_PUBLIC_ID',
       },
     };
