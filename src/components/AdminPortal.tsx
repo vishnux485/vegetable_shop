@@ -44,6 +44,9 @@ import {
   formatSellingUnit,
   getIstDateKey,
   getTodayIstDateKey,
+  normalizeSellingUnitMeasurement,
+  SELLING_UNIT_OPTIONS,
+  sellingUnitMeasurementToUnit,
 } from '../lib/api';
 import {
   adminAdjustInventory,
@@ -684,12 +687,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     setOriginalProductPublicId(product.image_public_id || '');
     setStagedProductPublicIds([]);
     const fallbackMeasurement: SellingUnitMeasurement =
-      product.selling_unit_measurement === 'gram' ||
-      product.selling_unit_measurement === 'kg'
-        ? product.selling_unit_measurement
-        : String(product.unit || '').toLowerCase() === 'gram'
-        ? 'gram'
-        : 'kg';
+      normalizeSellingUnitMeasurement(product.selling_unit_measurement) ??
+      normalizeSellingUnitMeasurement(product.unit) ??
+      'kg';
     const fallbackQty =
       product.selling_unit_qty && product.selling_unit_qty > 0
         ? product.selling_unit_qty
@@ -777,7 +777,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     setProductSaving(true);
     try {
       const unitMeasurement: SellingUnitMeasurement =
-        editingProduct.selling_unit_measurement === 'gram' ? 'gram' : 'kg';
+        normalizeSellingUnitMeasurement(editingProduct.selling_unit_measurement) ?? 'kg';
       const finalPublicId = editingProduct.image_url ? (editingProduct.image_public_id || '') : '';
       await adminSaveProduct(editingProduct.id || null, {
         product_code: code,
@@ -790,7 +790,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         purchase_cost: editingProduct.purchase_cost,
         selling_unit_qty: unitQty,
         selling_unit_measurement: unitMeasurement,
-        unit: unitMeasurement === 'gram' ? 'Gram' : 'KG',
+        unit: sellingUnitMeasurementToUnit(unitMeasurement),
         stock_quantity: stockVal,
         availability: editingProduct.availability || (stockVal > 0 ? 'available' : 'out_of_stock'),
         featured: editingProduct.featured,
@@ -865,7 +865,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         price: merged.price,
         purchase_cost: merged.purchase_cost,
         selling_unit_qty: merged.selling_unit_qty ?? 1,
-        selling_unit_measurement: merged.selling_unit_measurement ?? (String(merged.unit).toLowerCase() === 'gram' ? 'gram' : 'kg'),
+        selling_unit_measurement:
+          normalizeSellingUnitMeasurement(merged.selling_unit_measurement) ??
+          normalizeSellingUnitMeasurement(merged.unit) ??
+          'kg',
         unit: merged.unit,
         stock_quantity: merged.stock_quantity,
         availability: merged.availability,
@@ -3227,9 +3230,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   type="number"
                   min={0.01}
                   step="any"
-                  placeholder="e.g. 250, 500, 1, 2, 5"
+                  placeholder="e.g. 250, 500, 1, 2"
                   value={editingProduct.selling_unit_qty ?? ''}
-                  onChange={(e) => setEditingProduct({ ...editingProduct, selling_unit_qty: Number(e.target.value) })}
+                  onChange={(e) =>
+                    setEditingProduct({
+                      ...editingProduct,
+                      selling_unit_qty: e.target.value === '' ? undefined : Number(e.target.value),
+                    })
+                  }
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-700"
                 />
               </div>
@@ -3246,8 +3254,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   }
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-700"
                 >
-                  <option value="gram">gram</option>
-                  <option value="kg">kg</option>
+                  {SELLING_UNIT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>

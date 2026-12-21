@@ -183,7 +183,7 @@ service cloud.firestore {
         data.price is number && data.price >= 0 &&
         data.unit in ['KG', 'Gram', 'Piece', 'Bunch', 'Packet'] &&
         (!('sellingUnitQty' in data) || (data.sellingUnitQty is number && data.sellingUnitQty > 0)) &&
-        (!('sellingUnitMeasurement' in data) || data.sellingUnitMeasurement in ['gram', 'kg']) &&
+        (!('sellingUnitMeasurement' in data) || data.sellingUnitMeasurement in ['gram', 'kg', 'bunch', 'packet']) &&
         data.stockQuantity is int && data.stockQuantity >= 0 &&
         data.availability in ['available', 'out_of_stock', 'disabled'] &&
         (!('featured' in data) || data.featured is bool) &&
@@ -239,7 +239,7 @@ service cloud.firestore {
         (!('imageUrl' in data) || isSafeUrlOrEmpty(data.imageUrl)) &&
         data.unit in ['KG', 'Gram', 'Piece', 'Bunch', 'Packet'] &&
         (!('sellingUnitQty' in data) || (data.sellingUnitQty is number && data.sellingUnitQty > 0)) &&
-        (!('sellingUnitMeasurement' in data) || data.sellingUnitMeasurement in ['gram', 'kg']) &&
+        (!('sellingUnitMeasurement' in data) || data.sellingUnitMeasurement in ['gram', 'kg', 'bunch', 'packet']) &&
         data.stockQuantity is int && data.stockQuantity >= 0 &&
         data.availability in ['available', 'out_of_stock', 'disabled'] &&
         data.updatedAt is timestamp;

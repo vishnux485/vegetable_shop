@@ -77,15 +77,70 @@ export function getTodayIstDateKey(): string {
   return getIstDateKey(new Date());
 }
 
+export type SellingUnitOptionValue = 'gram' | 'kg' | 'bunch' | 'packet';
+
+export const SELLING_UNIT_OPTIONS: ReadonlyArray<{ value: SellingUnitOptionValue; label: string }> = [
+  { value: 'gram', label: 'Gram' },
+  { value: 'kg', label: 'Kg' },
+  { value: 'bunch', label: 'Bunch' },
+  { value: 'packet', label: 'Packet' },
+];
+
+export function normalizeSellingUnitMeasurement(
+  value: unknown
+): SellingUnitOptionValue | undefined {
+  if (typeof value !== 'string') return undefined;
+  const lowered = value.trim().toLowerCase();
+  if (lowered === 'gram' || lowered === 'g') return 'gram';
+  if (lowered === 'kg') return 'kg';
+  if (lowered === 'bunch') return 'bunch';
+  if (lowered === 'packet') return 'packet';
+  return undefined;
+}
+
+export function formatSellingUnitMeasurement(value: SellingUnitOptionValue): string {
+  switch (value) {
+    case 'gram':
+      return 'Gram';
+    case 'kg':
+      return 'Kg';
+    case 'bunch':
+      return 'Bunch';
+    case 'packet':
+      return 'Packet';
+  }
+}
+
+export function sellingUnitMeasurementToUnit(
+  value: SellingUnitOptionValue
+): 'Gram' | 'KG' | 'Bunch' | 'Packet' {
+  switch (value) {
+    case 'gram':
+      return 'Gram';
+    case 'kg':
+      return 'KG';
+    case 'bunch':
+      return 'Bunch';
+    case 'packet':
+      return 'Packet';
+  }
+}
+
 export function formatSellingUnit(product: {
   selling_unit_qty?: number;
-  selling_unit_measurement?: 'gram' | 'kg';
+  selling_unit_measurement?: SellingUnitOptionValue;
   unit?: string;
 }): string {
-  if (product.selling_unit_qty && product.selling_unit_measurement) {
-    return `${product.selling_unit_qty} ${product.selling_unit_measurement}`;
+  const normalized = normalizeSellingUnitMeasurement(product.selling_unit_measurement);
+  if (product.selling_unit_qty && product.selling_unit_qty > 0 && normalized) {
+    return `${product.selling_unit_qty} ${formatSellingUnitMeasurement(normalized)}`;
   }
-  return product.unit || 'packet';
+  if (product.unit) {
+    const unitNorm = normalizeSellingUnitMeasurement(product.unit);
+    if (unitNorm) return formatSellingUnitMeasurement(unitNorm);
+    return product.unit;
+  }
+  return 'Packet';
 }
 
 export function normalizeAndValidateUtr(raw: string): { valid: boolean; value: string; error?: string } {

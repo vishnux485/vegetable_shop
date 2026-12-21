@@ -80,7 +80,7 @@
         "price": { "type": "number" },
         "unit": { "type": "string", "enum": ["KG", "Gram", "Piece", "Bunch", "Packet"] },
         "sellingUnitQty": { "type": "number" },
-        "sellingUnitMeasurement": { "type": "string", "enum": ["gram", "kg"] },
+        "sellingUnitMeasurement": { "type": "string", "enum": ["gram", "kg", "bunch", "packet"] },
         "stockQuantity": { "type": "integer" },
         "availability": { "type": "string", "enum": ["available", "out_of_stock", "disabled"] },
         "featured": { "type": "boolean" },
@@ -144,7 +144,7 @@
         "imageUrl": { "type": "string", "maxLength": 2048 },
         "unit": { "type": "string", "enum": ["KG", "Gram", "Piece", "Bunch", "Packet"] },
         "sellingUnitQty": { "type": "number" },
-        "sellingUnitMeasurement": { "type": "string", "enum": ["gram", "kg"] },
+        "sellingUnitMeasurement": { "type": "string", "enum": ["gram", "kg", "bunch", "packet"] },
         "stockQuantity": { "type": "integer" },
         "availability": { "type": "string", "enum": ["available", "out_of_stock", "disabled"] },
         "updatedAt": { "type": "string", "format": "date-time" }

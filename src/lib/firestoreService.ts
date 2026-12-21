@@ -38,7 +38,13 @@ import {
   fetchSignedPaymentProofUrl,
   uploadPaymentProofToCloudinary,
 } from './cloudinaryUpload';
-import { DEFAULT_DELIVERY_ADDRESS, normalizeAndValidateUtr } from './api';
+import {
+  DEFAULT_DELIVERY_ADDRESS,
+  formatSellingUnitMeasurement,
+  normalizeAndValidateUtr,
+  normalizeSellingUnitMeasurement,
+  sellingUnitMeasurementToUnit,
+} from './api';
 import type {
   AuthSessionUser,
   CartItem,
@@ -697,10 +703,7 @@ function mapProduct(
     purchase_cost: purchaseCost,
     unit: (d.unit as SellingUnit) || 'KG',
     selling_unit_qty: typeof d.sellingUnitQty === 'number' && d.sellingUnitQty > 0 ? d.sellingUnitQty : undefined,
-    selling_unit_measurement:
-      d.sellingUnitMeasurement === 'gram' || d.sellingUnitMeasurement === 'kg'
-        ? d.sellingUnitMeasurement
-        : undefined,
+    selling_unit_measurement: normalizeSellingUnitMeasurement(d.sellingUnitMeasurement),
     stock_quantity: Number(d.stockQuantity || 0),
     availability: (d.availability as Product['availability']) || 'available',
     featured: Boolean(d.featured),
@@ -750,10 +753,7 @@ function mapShopkeeperProduct(
     image_url: String(d.imageUrl || ''),
     unit: (d.unit as SellingUnit) || 'KG',
     selling_unit_qty: typeof d.sellingUnitQty === 'number' && d.sellingUnitQty > 0 ? d.sellingUnitQty : undefined,
-    selling_unit_measurement:
-      d.sellingUnitMeasurement === 'gram' || d.sellingUnitMeasurement === 'kg'
-        ? d.sellingUnitMeasurement
-        : undefined,
+    selling_unit_measurement: normalizeSellingUnitMeasurement(d.sellingUnitMeasurement),
     stock_quantity: Number(d.stockQuantity || 0),
     availability: (d.availability as ShopkeeperProduct['availability']) || 'available',
     updated_at: toIso(d.updatedAt),
@@ -1222,10 +1222,7 @@ export async function fetchUserCart(uid: string): Promise<PersistedCartItem[]> {
         pack_size: String(it.packSize || ''),
         unit: ((it.unit as SellingUnit) || 'Packet'),
         selling_unit_qty: typeof it.sellingUnitQty === 'number' ? it.sellingUnitQty : undefined,
-        selling_unit_measurement:
-          it.sellingUnitMeasurement === 'gram' || it.sellingUnitMeasurement === 'kg'
-            ? it.sellingUnitMeasurement
-            : undefined,
+        selling_unit_measurement: normalizeSellingUnitMeasurement(it.sellingUnitMeasurement),
         price: Number(it.price || 0),
         image_url: String(it.imageUrl || ''),
         quantity: Math.max(1, Math.floor(Number(it.quantity || 1))),
@@ -2533,13 +2530,16 @@ export async function adminSaveProduct(
   const name = input.product_name.trim().slice(0, 140);
   if (!name) throw new Error('Please enter a product name.');
 
-  const unitMeasurement: SellingUnitMeasurement = input.selling_unit_measurement === 'gram' ? 'gram' : 'kg';
+  const unitMeasurement: SellingUnitMeasurement =
+    normalizeSellingUnitMeasurement(input.selling_unit_measurement) ??
+    normalizeSellingUnitMeasurement(input.unit) ??
+    'kg';
   const unitQty = Number(input.selling_unit_qty);
   if (!Number.isFinite(unitQty) || unitQty <= 0) {
     throw new Error('Selling unit quantity must be a positive number (e.g. 250, 500, 1, 2).');
   }
-  const derivedUnit: SellingUnit = unitMeasurement === 'gram' ? 'Gram' : 'KG';
-  const packLabel = `${unitQty} ${unitMeasurement}`;
+  const derivedUnit: SellingUnit = sellingUnitMeasurementToUnit(unitMeasurement);
+  const packLabel = `${unitQty} ${formatSellingUnitMeasurement(unitMeasurement)}`;
 
   const stockRaw = Number(input.stock_quantity);
   if (!Number.isFinite(stockRaw) || stockRaw < 0 || !Number.isInteger(stockRaw)) {

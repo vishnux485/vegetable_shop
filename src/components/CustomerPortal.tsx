@@ -1054,7 +1054,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums shrink-0">
                               {formatINR(variant ? variant.price : p.price)}
                               <span className="font-sans text-xs font-normal text-slate-500">
-                                {' '}/ {variant ? variant.pack_size : formatSellingUnit(p)} packet
+                                {' '}/ {variant ? variant.pack_size : formatSellingUnit(p)}
                               </span>
                             </span>
                           </div>
@@ -1301,7 +1301,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                           <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums shrink-0">
                             {formatINR(variant ? variant.price : p.price)}
                             <span className="font-sans text-xs font-normal text-slate-500">
-                              {' '}/ {variant ? variant.pack_size : formatSellingUnit(p)} packet
+                              {' '}/ {variant ? variant.pack_size : formatSellingUnit(p)}
                             </span>
                           </span>
                         </div>
@@ -2501,7 +2501,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 <p className="mt-1 font-mono text-lg font-bold text-emerald-800 tabular-nums">
                   {formatINR(dpVariant ? dpVariant.price : detailProduct.price)}{' '}
                   <span className="font-sans text-xs font-normal text-slate-500">
-                    per {dpVariant ? dpVariant.pack_size : formatSellingUnit(detailProduct)} packet
+                    per {dpVariant ? dpVariant.pack_size : formatSellingUnit(detailProduct)}
                   </span>
                 </p>
                 <p className="mt-3 text-sm leading-relaxed text-slate-600">{detailProduct.description}</p>

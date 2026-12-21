@@ -1,7 +1,7 @@
 export type UserRole = 'admin' | 'shopkeeper' | 'customer';
 export type AccountStatus = 'active' | 'inactive';
 export type SellingUnit = 'KG' | 'Gram' | 'Piece' | 'Bunch' | 'Packet';
-export type SellingUnitMeasurement = 'gram' | 'kg';
+export type SellingUnitMeasurement = 'gram' | 'kg' | 'bunch' | 'packet';
 
 export interface Profile {
   id: string;
@@ -74,7 +74,7 @@ export interface Product {
   purchase_cost?: number; // Stored ONLY in admin-only /productCosts/{productId}, never exposed to customers or shopkeepers
   unit: SellingUnit;
   selling_unit_qty?: number; // Numeric packet weight/quantity (e.g. 250, 500, 1, 2, 5)
-  selling_unit_measurement?: SellingUnitMeasurement; // 'gram' | 'kg'
+  selling_unit_measurement?: SellingUnitMeasurement; // 'gram' | 'kg' | 'bunch' | 'packet'
   stock_quantity: number;
   availability: 'available' | 'out_of_stock' | 'disabled';
   featured: boolean;
@@ -537,7 +537,7 @@ export interface PersistedCartItem {
   pack_size: string;
   unit: SellingUnit;
   selling_unit_qty?: number;
-  selling_unit_measurement?: 'gram' | 'kg';
+  selling_unit_measurement?: SellingUnitMeasurement;
   price: number;
   image_url: string;
   quantity: number;
