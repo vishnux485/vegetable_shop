@@ -673,13 +673,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return orders.filter((o) => {
-      if (orderStatusFilter !== 'all' && o.order_status !== orderStatusFilter) return false;
+      if (orderStatusFilter === 'Confirmed') {
+        if (o.order_status === 'Delivered' || o.order_status === 'Completed' || o.order_status === 'Cancelled') return false;
+      } else if (orderStatusFilter === 'Delivered') {
+        if (o.order_status !== 'Delivered' && o.order_status !== 'Completed') return false;
+      } else if (orderStatusFilter !== 'all' && o.order_status !== orderStatusFilter) {
+        return false;
+      }
       if (q && !o.order_id.toLowerCase().includes(q) && !o.customer_id.toLowerCase().includes(q) && !o.customer_name.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
   }, [orders, orderSearch, orderStatusFilter]);
+
+  const orderStatusCounts = useMemo(() => {
+    let waiting = 0;
+    let collected = 0;
+    for (const o of orders) {
+      if (o.order_status === 'Delivered' || o.order_status === 'Completed') collected += 1;
+      else if (o.order_status !== 'Cancelled') waiting += 1;
+    }
+    return { waiting, collected };
+  }, [orders]);
 
   const openProductEditor = (product: Partial<Product>) => {
     setProductUploadError(null);
@@ -1777,8 +1793,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                             <td className="px-4 py-3 text-xs">
                               <p className="font-medium text-slate-900">{o.customer_name}</p>
                               <p className="text-[11px] font-medium text-slate-500">
-                                {o.fulfillment_type === 'pickup' ? 'Store Pickup' : 'Delivery'}
-                                {o.fulfillment_type !== 'pickup' && o.delivery_address ? ` · ${o.delivery_address}` : ''}
+                                {o.fulfillment_type === 'delivery' ? 'Delivery (Legacy)' : 'Pickup'}
+                                {o.fulfillment_type === 'delivery' && o.delivery_address ? ` · ${o.delivery_address}` : ''}
                               </p>
                             </td>
                             <td className="px-4 py-3 text-xs text-slate-600">
@@ -2291,7 +2307,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
           {tab === 'orders' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h1 className="font-display text-2xl font-bold text-slate-900">Normal Order Management</h1>
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-slate-900">Normal Order Management</h1>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Waiting for Pickup (Confirmed): <strong className="font-mono text-amber-800">{orderStatusCounts.waiting}</strong>
+                    <span className="mx-2 text-slate-300">·</span>
+                    Collected (Delivered): <strong className="font-mono text-emerald-800">{orderStatusCounts.collected}</strong>
+                  </p>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <input
                     type="search"
@@ -2306,20 +2329,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                     className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
                     <option value="all">All Statuses</option>
-                    {[
-                      'Pending',
-                      'Awaiting Payment',
-                      'Payment Verification Pending',
-                      'Payment Rejected',
-                      'Confirmed',
-                      'Preparing',
-                      'Ready for Delivery',
-                      'Out for Delivery',
-                      'Delivered',
-                      'Cancelled',
-                    ].map((s) => (
-                      <option key={s} value={s}>{s}</option>
-                    ))}
+                    <option value="Confirmed">Confirmed</option>
+                    <option value="Delivered">Delivered</option>
                   </select>
                 </div>
               </div>
@@ -2348,9 +2359,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                             <p className="font-medium text-slate-900">{o.customer_name}</p>
                             <p className="font-mono text-slate-500">{o.customer_id}</p>
                             <p className="mt-0.5 text-[11px] font-semibold text-slate-700">
-                              {o.fulfillment_type === 'pickup' ? 'Store Pickup' : 'Delivery'}
+                              {o.fulfillment_type === 'delivery' ? 'Delivery (Legacy)' : 'Pickup'}
                             </p>
-                            {o.fulfillment_type !== 'pickup' && o.delivery_address && (
+                            {o.fulfillment_type === 'delivery' && o.delivery_address && (
                               <p className="max-w-[200px] truncate text-[11px] text-slate-500" title={o.delivery_address}>
                                 {o.delivery_address}
                               </p>
@@ -2376,7 +2387,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                               </p>
                             )}
                           </td>
-                          <td className="px-4 py-3"><StatusText status={o.order_status} /></td>
+                          <td className="px-4 py-3">
+                            {(() => {
+                              const normalized =
+                                o.order_status === 'Delivered' || o.order_status === 'Completed'
+                                  ? 'Delivered'
+                                  : o.order_status === 'Cancelled'
+                                  ? 'Cancelled'
+                                  : 'Confirmed';
+                              return (
+                                <>
+                                  <StatusText status={normalized} />
+                                  {o.order_status !== normalized && (
+                                    <p className="mt-0.5 text-[10px] text-slate-400">
+                                      legacy: {o.order_status}
+                                    </p>
+                                  )}
+                                </>
+                              );
+                            })()}
+                          </td>
                           <td className="px-4 py-3 text-xs whitespace-nowrap">
                             <p className="text-slate-700">{formatDateTime(o.status_updated_at || o.updated_at)}</p>
                             {o.status_updated_by_role && (
@@ -2401,14 +2431,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                               <History className="h-3.5 w-3.5" />
                               History
                             </button>
-                            {o.order_status === 'Pending' && o.payment_method === 'cod' && (
+                            {o.order_status !== 'Completed' && o.order_status !== 'Delivered' && o.order_status !== 'Cancelled' && (
                               <button
                                 type="button"
                                 disabled={orderBusyId === o.id}
-                                onClick={() => orderAction(o, { order_status: 'Confirmed' })}
+                                onClick={() => orderAction(o, { order_status: 'Delivered' })}
                                 className="mr-2 font-semibold text-emerald-700 hover:underline disabled:opacity-50"
                               >
-                                Confirm COD
+                                Mark Delivered
                               </button>
                             )}
                             {o.order_status !== 'Cancelled' && !isPaymentCollectedOrder(o) && (
@@ -3091,14 +3121,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                     <label className="mb-1 block text-xs font-medium text-slate-700">Contact Email</label>
                     <input value={settingsDraft.contact_email || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, contact_email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                   </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">Delivery Charge (₹)</label>
-                    <input type="number" min={0} step="1" value={settingsDraft.delivery_charge ?? 0} onChange={(e) => setSettingsDraft({ ...settingsDraft, delivery_charge: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums" />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">Free Delivery Above (₹, 0 = off)</label>
-                    <input type="number" min={0} step="1" value={settingsDraft.free_delivery_threshold ?? 0} onChange={(e) => setSettingsDraft({ ...settingsDraft, free_delivery_threshold: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums" />
-                  </div>
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">Store Address</label>
@@ -3107,6 +3129,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">Pickup Hours</label>
                   <input value={settingsDraft.pickup_hours || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, pickup_hours: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950">
+                  <strong>Fulfillment Mode:</strong> Store Pickup Only (₹0 delivery fee). Customers collect their orders directly at Sri Fresh Cuts.
                 </div>
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
                   <strong>Active Payment Method:</strong> UPI QR Code Payment with mandatory UTR number. Cash on Delivery has been disabled for new orders (existing historical COD records remain preserved in Orders and Daily Revenue).

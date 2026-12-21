@@ -39,7 +39,6 @@ import {
   uploadPaymentProofToCloudinary,
 } from './cloudinaryUpload';
 import {
-  DEFAULT_DELIVERY_ADDRESS,
   formatSellingUnitMeasurement,
   normalizeAndValidateUtr,
   normalizeSellingUnitMeasurement,
@@ -773,9 +772,9 @@ function mapOrder(id: string, d: Record<string, unknown>): Order {
     customer_name: String(d.customerName || ''),
     customer_mobile: String(d.customerMobile || ''),
     customer_email: String(d.customerEmail || ''),
-    fulfillment_type: d.fulfillmentType === 'pickup' ? 'pickup' : 'delivery',
-    delivery_address: String(d.deliveryAddress || ''),
-    delivery_instructions: String(d.deliveryInstructions || ''),
+    fulfillment_type: d.fulfillmentType === 'delivery' ? 'delivery' : 'pickup',
+    delivery_address: d.deliveryAddress ? String(d.deliveryAddress) : '',
+    delivery_instructions: d.deliveryInstructions ? String(d.deliveryInstructions) : '',
     items: rawItems.map((it, idx) => ({
       id: String(it.id || `${id}-item-${idx}`),
       order_id: id,
@@ -835,7 +834,7 @@ function mapShopkeeperOrder(id: string, d: Record<string, unknown>): ShopkeeperO
     customer_id: String(d.customerId || ''),
     customer_name: String(d.customerName || ''),
     customer_mobile: String(d.customerMobile || ''),
-    fulfillment_type: d.fulfillmentType === 'pickup' ? 'pickup' : 'delivery',
+    fulfillment_type: d.fulfillmentType === 'delivery' ? 'delivery' : 'pickup',
     delivery_address: d.deliveryAddress ? String(d.deliveryAddress) : undefined,
     delivery_instructions: d.deliveryInstructions ? String(d.deliveryInstructions) : undefined,
     items: rawItems.map((it) => ({
@@ -1294,14 +1293,10 @@ export async function createCustomerOrder(input: {
   if (!check.valid) throw new Error(check.error || 'Please enter a valid UTR number.');
   const cleanedUtr = check.value;
 
-  const fulfillmentType: FulfillmentType = input.fulfillmentType === 'pickup' ? 'pickup' : 'delivery';
-  const deliveryAddr =
-    fulfillmentType === 'pickup'
-      ? ''
-      : (input.deliveryAddress ?? DEFAULT_DELIVERY_ADDRESS).trim().slice(0, 500);
-  if (fulfillmentType === 'delivery' && !deliveryAddr) {
-    throw new Error('Please enter a delivery address or choose Store Pickup.');
+  if (input.fulfillmentType === 'delivery') {
+    throw new Error('Delivery is not available. Orders are Store Pickup only.');
   }
+  const fulfillmentType: FulfillmentType = 'pickup';
 
   // Use a deterministic client-supplied order doc ID when provided so double-clicks / retries are 100% idempotent.
   const sanitizedClientOrderId =
@@ -1356,15 +1351,8 @@ export async function createCustomerOrder(input: {
   }
 
   const subtotal = roundMoney(itemsPayload.reduce((sum, it) => sum + it.subtotal, 0));
-  const freeThreshold = Number(input.settings.free_delivery_threshold || 0);
-  const baseDelivery = Number(input.settings.delivery_charge || 0);
-  const deliveryCharge =
-    fulfillmentType === 'pickup'
-      ? 0
-      : freeThreshold > 0 && subtotal >= freeThreshold
-      ? 0
-      : baseDelivery;
-  const totalAmount = roundMoney(subtotal + deliveryCharge);
+  const deliveryCharge = 0;
+  const totalAmount = subtotal;
 
   const paymentStatus: PaymentStatus = 'UTR Submitted / Unverified';
   const orderStatus: NormalOrderStatus = 'Confirmed';
@@ -1460,7 +1448,7 @@ export async function createCustomerOrder(input: {
           newQuantity: nextQty,
           referenceId: orderRef,
           reason: `Order placed (${orderRef})`,
-          note: `Deducted ${qtyNeeded} packet${qtyNeeded === 1 ? '' : 's'} for ${fulfillmentType === 'pickup' ? 'pickup' : 'delivery'} order ${orderRef}`,
+          note: `Deducted ${qtyNeeded} packet${qtyNeeded === 1 ? '' : 's'} for pickup order ${orderRef}`,
           actorUid: input.user.id,
           actorRole: 'customer',
           createdAt: serverTimestamp(),
@@ -1496,10 +1484,9 @@ export async function createCustomerOrder(input: {
         customerMobile: input.user.mobile_number.slice(0, 32),
         customerEmail: input.user.email.slice(0, 200),
         fulfillmentType,
-        deliveryAddress: deliveryAddr,
         items: itemsWithAuthoritativeCodes,
         subtotal,
-        deliveryCharge,
+        deliveryCharge: 0,
         discount: 0,
         totalAmount,
         paymentMethod: normalizedMethod,
@@ -1528,7 +1515,6 @@ export async function createCustomerOrder(input: {
         customerName: input.user.full_name.slice(0, 120),
         customerMobile: input.user.mobile_number.slice(0, 32),
         fulfillmentType,
-        deliveryAddress: deliveryAddr,
         items: itemsWithAuthoritativeCodes.map((it) => ({
           productId: it.productId,
           productCode: it.productCode,
@@ -1592,8 +1578,8 @@ export async function createCustomerOrder(input: {
         id: notifId,
         recipientRole: 'admin',
         recipientUid: '',
-        title: `New Confirmed UPI Order (${fulfillmentType === 'pickup' ? 'Pickup' : 'Delivery'})`,
-        message: `${input.user.full_name} placed ${orderRef} (${fulfillmentType === 'pickup' ? 'Store Pickup' : 'Delivery'} · UPI + UTR) for ₹${totalAmount.toFixed(2)}.`,
+        title: 'New Confirmed Pickup Order',
+        message: `${input.user.full_name} placed ${orderRef} (Pickup · UPI + UTR) for ₹${totalAmount.toFixed(2)}.`,
         type: 'order',
         referenceId: orderRef,
         read: false,
@@ -1633,7 +1619,6 @@ export async function createCustomerOrder(input: {
       customer_mobile: input.user.mobile_number,
       customer_email: input.user.email,
       fulfillment_type: fulfillmentType,
-      delivery_address: deliveryAddr,
       items: finalizedItems.map((it) => ({
         id: it.id,
         order_id: docId,
@@ -2100,48 +2085,77 @@ export async function shopkeeperUpdateOrderStatus(input: {
   status: NormalOrderStatus;
   actor: AuthSessionUser;
 }): Promise<void> {
-  const allowedNext: Record<string, string> = {
-    Confirmed: 'Preparing',
-    Preparing: 'Ready for Delivery',
-    'Ready for Delivery': 'Out for Delivery',
-    'Out for Delivery': 'Delivered',
-  };
-  if (allowedNext[input.previousStatus] !== input.status) {
-    throw new Error(
-      `Invalid status transition from "${input.previousStatus}" to "${input.status}".`
-    );
+  if (input.status !== 'Delivered') {
+    throw new Error('Only the Confirmed to Delivered transition is allowed.');
   }
+  const validFromStatuses = [
+    'Confirmed',
+    'Preparing',
+    'Ready for Delivery',
+    'Ready for Pickup',
+    'Out for Delivery',
+  ];
 
   const actorName = (input.actor.full_name || input.actor.email || 'Shopkeeper').slice(0, 120);
   const shopkeeperCode = input.actor.shopkeeper_id || input.actor.id;
-  const operationalPatch: Record<string, unknown> = {
-    orderStatus: input.status,
-    statusUpdatedAt: serverTimestamp(),
-    statusUpdatedByUid: input.actor.id,
-    statusUpdatedByRole: 'shopkeeper' as const,
-    statusUpdatedByName: actorName,
-    processedByShopkeeperId: shopkeeperCode,
-    updatedAt: serverTimestamp(),
-  };
-  if (input.status === 'Delivered') {
-    operationalPatch.deliveredAt = serverTimestamp();
-  }
-
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'orders', input.orderId), operationalPatch);
-  batch.update(doc(db, 'shopkeeperOrders', input.orderId), operationalPatch);
-  appendOrderStatusHistory(batch, {
-    orderInternalId: input.orderId,
-    orderRef: input.orderRef,
-    orderKind: 'normal',
-    previousStatus: input.previousStatus,
-    newStatus: input.status,
-    actor: input.actor,
-    role: 'shopkeeper',
-  });
 
   try {
-    await batch.commit();
+    await runTransaction(db, async (tx) => {
+      const skRef = doc(db, 'shopkeeperOrders', input.orderId);
+      const ordRef = doc(db, 'orders', input.orderId);
+      const skSnap = await tx.get(skRef);
+      if (!skSnap.exists()) {
+        throw new Error('Order not found.');
+      }
+      const currentStatus = String(skSnap.data()?.orderStatus || '');
+      if (currentStatus === 'Delivered' || currentStatus === 'Completed') {
+        return;
+      }
+      if (!validFromStatuses.includes(currentStatus)) {
+        throw new Error(`Invalid status transition from "${currentStatus}" to "Delivered".`);
+      }
+
+      const operationalPatch: Record<string, unknown> = {
+        orderStatus: 'Delivered',
+        deliveredAt: serverTimestamp(),
+        statusUpdatedAt: serverTimestamp(),
+        statusUpdatedByUid: input.actor.id,
+        statusUpdatedByRole: 'shopkeeper' as const,
+        statusUpdatedByName: actorName,
+        processedByShopkeeperId: shopkeeperCode,
+        updatedAt: serverTimestamp(),
+      };
+
+      tx.update(ordRef, operationalPatch);
+      tx.update(skRef, operationalPatch);
+
+      const histId = makeDocId('osh');
+      tx.set(doc(db, 'orderStatusHistory', histId), {
+        id: histId,
+        orderInternalId: input.orderId,
+        orderRef: input.orderRef,
+        orderKind: 'normal',
+        previousStatus: currentStatus,
+        newStatus: 'Delivered',
+        updatedByUid: input.actor.id,
+        updatedByRole: 'shopkeeper',
+        updatedByName: actorName,
+        timestamp: serverTimestamp(),
+      });
+
+      const notifId = `ntf_del_${input.orderId}`.slice(0, 128);
+      tx.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientRole: 'admin',
+        recipientUid: '',
+        title: 'Order Delivered (Pickup)',
+        message: `Order ${input.orderRef} has been collected by the customer and marked Delivered.`,
+        type: 'order',
+        referenceId: input.orderRef,
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `orders/${input.orderId}`);
   }
@@ -3400,14 +3414,13 @@ export async function adminUpdateOrder(
           updatedAt: serverTimestamp(),
         });
       } else if (nextOrderStatus !== 'Cancelled') {
-        tx.set(skRef, {
+        const skDoc: Record<string, unknown> = {
           id: order.id,
           orderId: order.order_id,
           customerId: order.customer_id,
           customerName: order.customer_name,
           customerMobile: order.customer_mobile || '',
-          deliveryAddress: order.delivery_address || '',
-          deliveryInstructions: order.delivery_instructions || '',
+          fulfillmentType: order.fulfillment_type === 'delivery' ? 'delivery' : 'pickup',
           items: order.items.map((it) => ({
             productId: it.product_id,
             variantCode: it.variant_code || 0,
@@ -3424,7 +3437,11 @@ export async function adminUpdateOrder(
           statusUpdatedByName: admin.full_name.slice(0, 120),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (order.fulfillment_type === 'delivery' && order.delivery_address) {
+          skDoc.deliveryAddress = order.delivery_address;
+        }
+        tx.set(skRef, skDoc);
       }
     }
 
@@ -3648,8 +3665,8 @@ export async function adminSaveStoreSettings(settings: Partial<StoreSettings>): 
       storeAddress: (settings.store_address || '').trim().slice(0, 500),
       pickupHours: (settings.pickup_hours || '').trim().slice(0, 120),
       lowStockThreshold: Math.max(1, Math.floor(Number(settings.low_stock_threshold ?? 15))),
-      deliveryCharge: roundMoney(Number(settings.delivery_charge ?? 0)),
-      freeDeliveryThreshold: roundMoney(Number(settings.free_delivery_threshold ?? 0)),
+      deliveryCharge: 0,
+      freeDeliveryThreshold: 0,
       codEnabled: false,
       manualUpiEnabled: settings.manual_upi_enabled !== false,
       updatedAt: serverTimestamp(),

@@ -1,15 +1,12 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import {
   CheckCircle2,
-  ClipboardCheck,
   Leaf,
   LogOut,
   MapPin,
   Menu,
-  Package,
   Search,
   Store,
-  Truck,
   X,
 } from 'lucide-react';
 import { formatDateTime } from '../lib/api';
@@ -33,20 +30,21 @@ interface ShopkeeperPortalProps {
   onBackToStore: () => void;
 }
 
-const NEXT_STATUS_MAP: Partial<Record<NormalOrderStatus, { next: NormalOrderStatus; label: string; icon: React.ComponentType<{ className?: string }> }>> = {
-  Confirmed: { next: 'Preparing', label: 'Mark as Preparing', icon: Package },
-  Preparing: { next: 'Ready for Delivery', label: 'Mark Ready for Delivery', icon: ClipboardCheck },
-  'Ready for Delivery': { next: 'Out for Delivery', label: 'Mark Out for Delivery', icon: Truck },
-  'Out for Delivery': { next: 'Delivered', label: 'Mark as Delivered', icon: CheckCircle2 },
-};
+const WORKFLOW_STEPS: NormalOrderStatus[] = ['Confirmed', 'Delivered'];
 
-const WORKFLOW_STEPS: NormalOrderStatus[] = [
-  'Confirmed',
-  'Preparing',
-  'Ready for Delivery',
-  'Out for Delivery',
-  'Delivered',
-];
+const canMarkDelivered = (status: NormalOrderStatus): boolean =>
+  status === 'Confirmed' ||
+  status === 'Preparing' ||
+  status === 'Ready for Delivery' ||
+  status === 'Ready for Pickup' ||
+  status === 'Out for Delivery';
+
+const displayStatus = (status: NormalOrderStatus): NormalOrderStatus =>
+  status === 'Delivered' || status === 'Completed'
+    ? 'Delivered'
+    : status === 'Cancelled'
+    ? 'Cancelled'
+    : 'Confirmed';
 
 export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
   user,
@@ -94,10 +92,16 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
     return orders.find((o) => o.order_id.trim().toLowerCase() === needle) || null;
   }, [orders, searchedId]);
 
+  const waitingPickupOrders = useMemo(() => {
+    return orders
+      .filter((o) => canMarkDelivered(o.order_status))
+      .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+  }, [orders]);
+
   const completedOrders = useMemo(() => {
     const q = completedSearch.trim().toLowerCase();
     return orders
-      .filter((o) => o.order_status === 'Delivered')
+      .filter((o) => o.order_status === 'Delivered' || o.order_status === 'Completed')
       .filter((o) => !q || o.order_id.toLowerCase().includes(q))
       .sort((a, b) => {
         const aTime = a.delivered_at || a.status_updated_at || a.updated_at || '';
@@ -111,17 +115,17 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
     setSearchedId(searchInput.trim());
   };
 
-  const handleAdvanceStatus = async (order: ShopkeeperOrder, nextStatus: NormalOrderStatus) => {
+  const handleMarkDelivered = async (order: ShopkeeperOrder) => {
     setBusyOrderId(order.id);
     try {
       await shopkeeperUpdateOrderStatus({
         orderId: order.id,
         orderRef: order.order_id,
         previousStatus: order.order_status,
-        status: nextStatus,
+        status: 'Delivered',
         actor: user,
       });
-      showToast('ok', `Order ${order.order_id} updated to ${nextStatus}.`);
+      showToast('ok', `Order ${order.order_id} marked as Delivered.`);
     } catch (err) {
       showToast('err', extractFriendlyError(err, 'Could not update order status.'));
     } finally {
@@ -269,7 +273,7 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
                   Find Order by Exact Order ID
                 </h2>
                 <p className="mt-1 text-xs text-slate-500">
-                  Enter the exact Order ID (for example: <span className="font-mono font-semibold text-slate-700">ORD1001</span>) to view packing details and update fulfillment status.
+                  Enter the exact Order ID (for example: <span className="font-mono font-semibold text-slate-700">ORD1001</span>) to view pickup packing details and mark the order Delivered once collected.
                 </p>
                 <form onSubmit={handleSearchSubmit} className="mt-4 flex flex-col gap-2.5 sm:flex-row">
                   <div className="relative flex-1">
@@ -306,14 +310,76 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
               {loading ? (
                 <div className="h-44 animate-pulse rounded-2xl bg-slate-200/70" />
               ) : !searchedId ? (
-                <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-                  <Search className="mx-auto mb-3 h-8 w-8 text-slate-400" />
-                  <p className="text-sm font-medium text-slate-700">
-                    Enter an exact Order ID above to pull up its packing details.
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Only confirmed orders sent for fulfillment are searchable here.
-                  </p>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-slate-800">
+                      Orders Waiting for Pickup ({waitingPickupOrders.length})
+                    </h3>
+                    <span className="text-xs text-slate-500">Confirmed · Store Pickup</span>
+                  </div>
+                  {waitingPickupOrders.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
+                      <Store className="mx-auto mb-3 h-8 w-8 text-slate-400" />
+                      <p className="text-sm font-medium text-slate-700">
+                        No confirmed pickup orders are waiting right now.
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        You can also search any order by exact Order ID above.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {waitingPickupOrders.map((ord) => (
+                        <article
+                          key={ord.id}
+                          className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-base font-bold text-slate-900">
+                                  {ord.order_id}
+                                </span>
+                                <StatusText status={displayStatus(ord.order_status)} />
+                                <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-800">
+                                  <Store className="h-3.5 w-3.5" />
+                                  Pickup
+                                </span>
+                              </div>
+                              <p className="mt-1 text-xs text-slate-600">
+                                Customer: <strong className="text-slate-900">{ord.customer_name}</strong>
+                              </p>
+                              <ul className="mt-2 space-y-1 text-xs text-slate-700">
+                                {ord.items.map((item, idx) => (
+                                  <li key={`${item.product_id}-${idx}`}>
+                                    {(item.product_code || item.variant_code) && (
+                                      <span className="mr-1.5 font-mono text-[11px] font-bold text-emerald-800">
+                                        {item.product_code ? `[${item.product_code}]` : `#${item.variant_code}`}
+                                      </span>
+                                    )}
+                                    <span className="font-medium text-slate-900">{item.product_name}</span>
+                                    {item.pack_size ? ` (${item.pack_size})` : ''} —{' '}
+                                    <span className="font-mono font-semibold tabular-nums">
+                                      {item.quantity} packet{item.quantity === 1 ? '' : 's'}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busyOrderId === ord.id}
+                              onClick={() => handleMarkDelivered(ord)}
+                              className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <CheckCircle2 className="h-4 w-4" />
+                              <span>{busyOrderId === ord.id ? 'Updating…' : 'Mark as Delivered'}</span>
+                            </button>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : !matchedOrder ? (
                 <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center">
@@ -325,9 +391,9 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
                   </p>
                 </div>
               ) : (() => {
-                const currentIdx = WORKFLOW_STEPS.indexOf(matchedOrder.order_status);
-                const nextAction = NEXT_STATUS_MAP[matchedOrder.order_status];
-                const NextIcon = nextAction?.icon;
+                const shownStatus = displayStatus(matchedOrder.order_status);
+                const currentIdx = shownStatus === 'Delivered' ? 1 : shownStatus === 'Confirmed' ? 0 : -1;
+                const isLegacyDelivery = matchedOrder.fulfillment_type === 'delivery' && Boolean(matchedOrder.delivery_address);
                 return (
                   <article className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
                     <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
@@ -340,26 +406,31 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
                           Customer: <strong className="text-slate-900">{matchedOrder.customer_name}</strong>
                         </p>
                       </div>
-                      <StatusText status={matchedOrder.order_status} />
+                      <div className="text-right">
+                        <StatusText status={shownStatus} />
+                        {matchedOrder.order_status !== shownStatus && (
+                          <p className="mt-0.5 text-[11px] text-slate-400">
+                            Legacy: {matchedOrder.order_status}
+                          </p>
+                        )}
+                      </div>
                     </div>
 
                     <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-sm">
                       <div className="flex items-start gap-2.5">
-                        {matchedOrder.fulfillment_type === 'pickup' ? (
-                          <Store className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                        {isLegacyDelivery ? (
+                          <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
                         ) : (
-                          <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                          <Store className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
                         )}
                         <div>
                           <p className="text-xs font-semibold text-slate-600">
-                            {matchedOrder.fulfillment_type === 'pickup'
-                              ? 'Fulfillment: Store Pickup'
-                              : 'Fulfillment: Delivery'}
+                            {isLegacyDelivery ? 'Fulfillment: Delivery (Legacy)' : 'Fulfillment: Pickup'}
                           </p>
                           <p className="mt-0.5 text-slate-900">
-                            {matchedOrder.fulfillment_type === 'pickup'
-                              ? 'Customer will pick up this order at the store (no delivery address required).'
-                              : matchedOrder.delivery_address || 'Delivery address not specified'}
+                            {isLegacyDelivery
+                              ? matchedOrder.delivery_address
+                              : 'Collect your order at Sri Fresh Cuts.'}
                           </p>
                         </div>
                       </div>
@@ -401,8 +472,8 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
                       </div>
                     </div>
 
-                    {/* Workflow progress bar */}
-                    <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                    {/* Two-stage workflow progress bar */}
+                    <div className="mt-5 grid grid-cols-2 gap-3">
                       {WORKFLOW_STEPS.map((step, i) => (
                         <div key={step} className="text-center">
                           <div
@@ -411,7 +482,7 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
                             }`}
                           />
                           <span
-                            className={`text-[11px] leading-tight ${
+                            className={`text-xs leading-tight ${
                               currentIdx >= i ? 'font-semibold text-emerald-900' : 'text-slate-400'
                             }`}
                           >
@@ -426,19 +497,19 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
                         Last updated:{' '}
                         {formatDateTime(matchedOrder.status_updated_at || matchedOrder.updated_at)}
                       </p>
-                      {nextAction && NextIcon ? (
+                      {canMarkDelivered(matchedOrder.order_status) ? (
                         <button
                           type="button"
                           disabled={busyOrderId === matchedOrder.id}
-                          onClick={() => handleAdvanceStatus(matchedOrder, nextAction.next)}
+                          onClick={() => handleMarkDelivered(matchedOrder)}
                           className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                         >
-                          <NextIcon className="h-4 w-4" />
+                          <CheckCircle2 className="h-4 w-4" />
                           <span>
-                            {busyOrderId === matchedOrder.id ? 'Updating…' : nextAction.label}
+                            {busyOrderId === matchedOrder.id ? 'Updating…' : 'Mark as Delivered'}
                           </span>
                         </button>
-                      ) : matchedOrder.order_status === 'Delivered' ? (
+                      ) : shownStatus === 'Delivered' ? (
                         <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700">
                           <CheckCircle2 className="h-4 w-4" />
                           Delivered
@@ -489,7 +560,7 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
                         <th className="px-4 py-3">Customer Name</th>
                         <th className="px-4 py-3">Fulfillment</th>
                         <th className="px-4 py-3">Ordered Products &amp; Quantities</th>
-                        <th className="px-4 py-3 whitespace-nowrap">Delivery Date</th>
+                        <th className="px-4 py-3 whitespace-nowrap">Completed Date</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -502,7 +573,7 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
                             {ord.customer_name}
                           </td>
                           <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">
-                            {ord.fulfillment_type === 'pickup' ? 'Store Pickup' : 'Delivery'}
+                            {ord.fulfillment_type === 'delivery' ? 'Delivery (Legacy)' : 'Pickup'}
                           </td>
                           <td className="px-4 py-3 text-xs text-slate-700">
                             <ul className="space-y-1">

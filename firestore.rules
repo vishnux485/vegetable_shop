@@ -77,10 +77,8 @@ service cloud.firestore {
     }
 
     function isValidOrderStatusTransition(fromStatus, toStatus) {
-      return (fromStatus == 'Confirmed' && toStatus == 'Preparing') ||
-        (fromStatus == 'Preparing' && toStatus == 'Ready for Delivery') ||
-        (fromStatus == 'Ready for Delivery' && toStatus == 'Out for Delivery') ||
-        (fromStatus == 'Out for Delivery' && toStatus == 'Delivered');
+      return (fromStatus in ['Confirmed', 'Preparing', 'Ready for Delivery', 'Ready for Pickup', 'Out for Delivery']) &&
+        toStatus == 'Delivered';
     }
 
     function isValidOrderStatusHistory(data) {
@@ -671,9 +669,9 @@ service cloud.firestore {
         incoming().utrNumber is string &&
         incoming().utrNumber.matches('^[A-Z0-9]{6,32}$') &&
         existsAfter(/databases/$(database)/documents/utrLocks/$(incoming().utrNumber)) &&
-        ((!('fulfillmentType' in incoming()) || incoming().fulfillmentType == 'delivery')
-          ? (('deliveryAddress' in incoming()) && incoming().deliveryAddress is string && incoming().deliveryAddress.size() > 0)
-          : true);
+        incoming().fulfillmentType == 'pickup' &&
+        (!('deliveryAddress' in incoming()) || incoming().deliveryAddress == '') &&
+        (!('deliveryCharge' in incoming()) || incoming().deliveryCharge == 0);
       allow update: if isValidId(orderId) && isSignedIn() && isValidOrder(incoming()) &&
         incoming().customerUid == existing().customerUid &&
         incoming().createdAt == existing().createdAt &&
@@ -713,6 +711,8 @@ service cloud.firestore {
           isAdmin() ||
           (isSignedIn() && isNotShopkeeper() &&
             incoming().orderStatus == 'Confirmed' &&
+            incoming().fulfillmentType == 'pickup' &&
+            (!('deliveryAddress' in incoming()) || incoming().deliveryAddress == '') &&
             existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
             getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid &&
             getAfter(/databases/$(database)/documents/orders/$(orderId)).data.orderStatus == 'Confirmed' &&
@@ -821,10 +821,10 @@ service cloud.firestore {
           (isAdmin() && incoming().updatedByRole == 'admin') ||
           (isShopkeeper() &&
             incoming().updatedByRole == 'shopkeeper' &&
-            incoming().newStatus in ['Preparing', 'Ready for Delivery', 'Out for Delivery', 'Delivered']) ||
+            incoming().newStatus == 'Delivered') ||
           (incoming().updatedByRole == 'customer' &&
             incoming().previousStatus == '' &&
-            incoming().newStatus in ['Pending', 'Confirmed', 'Awaiting Payment', 'Payment Verification Pending'])
+            incoming().newStatus == 'Confirmed')
         );
       allow update, delete: if false;
     }

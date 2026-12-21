@@ -25,7 +25,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  DEFAULT_DELIVERY_ADDRESS,
   formatDate,
   formatDateTime,
   formatINR,
@@ -55,7 +54,6 @@ import type {
   AuthSessionUser,
   CartItem,
   Category,
-  FulfillmentType,
   ManualUpiSettings,
   Order,
   PersistedCartItem,
@@ -76,37 +74,32 @@ interface CustomerPortalProps {
   onOpenPortal: (portal: UserRole) => void;
 }
 
-const ORDER_STEPS = [
-  'Pending',
-  'Confirmed',
-  'Preparing',
-  'Ready for Delivery',
-  'Out for Delivery',
-  'Delivered',
-];
+const ORDER_STEPS = ['Confirmed', 'Delivered'];
 
 function getOrderStepIndex(status: string): number {
   switch (status) {
     case 'Pending':
     case 'Awaiting Payment':
     case 'Payment Verification Pending':
-      return 0;
     case 'Confirmed':
-      return 1;
     case 'Preparing':
     case 'Processing':
-      return 2;
     case 'Ready for Delivery':
     case 'Ready for Pickup':
-      return 3;
     case 'Out for Delivery':
-      return 4;
+      return 0;
     case 'Delivered':
     case 'Completed':
-      return 5;
+      return 1;
     default:
       return -1;
   }
+}
+
+function displayCustomerOrderStatus(status: string): string {
+  if (status === 'Delivered' || status === 'Completed') return 'Delivered';
+  if (status === 'Cancelled') return 'Cancelled';
+  return 'Confirmed';
 }
 
 export const CustomerPortal: React.FC<CustomerPortalProps> = ({
@@ -160,14 +153,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
-  // Profile & delivery form
+  // Profile form
   const [profName, setProfName] = useState(user?.full_name || '');
   const [profMobile, setProfMobile] = useState(user?.mobile_number || '');
   const [profAddress, setProfAddress] = useState(user?.address || '');
-  const [fulfillmentType, setFulfillmentType] = useState<FulfillmentType>('delivery');
-  const [checkoutAddress, setCheckoutAddress] = useState(
-    user?.address?.trim() ? user.address : DEFAULT_DELIVERY_ADDRESS
-  );
   const [checkoutUtr, setCheckoutUtr] = useState('');
   const [checkoutUtrError, setCheckoutUtrError] = useState<string | null>(null);
   const [upiCopied, setUpiCopied] = useState(false);
@@ -319,9 +308,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       setProfName(user.full_name);
       setProfMobile(user.mobile_number);
       setProfAddress(user.address || '');
-      // Pre-fill checkout address from saved profile or default college address WITHOUT overwriting profile.
-      setCheckoutAddress(user.address?.trim() ? user.address : DEFAULT_DELIVERY_ADDRESS);
-      setFulfillmentType('delivery');
       setCheckoutUtr('');
       setCheckoutUtrError(null);
       clientOrderIdRef.current = '';
@@ -350,8 +336,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       setCart([]);
       setPersistedCartRaw(null);
       setCartHydratedUid(null);
-      setCheckoutAddress(DEFAULT_DELIVERY_ADDRESS);
-      setFulfillmentType('delivery');
       clientOrderIdRef.current = '';
     }
     return () => {
@@ -508,15 +492,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const cartCount = cart.reduce((acc, item) => acc + item.quantity, 0);
   const cartTotal = cart.reduce((acc, item) => acc + item.variant.price * item.quantity, 0);
   const hasCartIssues = cart.some((item) => Boolean(item.unavailableReason));
-  const freeDeliveryThreshold = Number(settings?.free_delivery_threshold || 0);
-  const baseDeliveryCharge = Number(settings?.delivery_charge || 0);
-  const checkoutDeliveryCharge =
-    fulfillmentType === 'pickup'
-      ? 0
-      : freeDeliveryThreshold > 0 && cartTotal >= freeDeliveryThreshold
-      ? 0
-      : baseDeliveryCharge;
-  const checkoutPayableTotal = cartTotal + checkoutDeliveryCharge;
+  const checkoutPayableTotal = cartTotal;
 
   const isSameProduct = (a: Product, b: Product): boolean =>
     a.id === b.id ||
@@ -592,9 +568,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
       clientOrderIdRef.current = `ord_${Date.now()}_${rand}`;
     }
     setCheckoutUtrError(null);
-    setCheckoutAddress((prev) =>
-      prev.trim() ? prev : user.address?.trim() ? user.address : DEFAULT_DELIVERY_ADDRESS
-    );
     setCheckoutOpen(true);
   };
 
@@ -611,10 +584,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     }
     if (hasCartIssues) {
       showToast('err', 'Please fix unavailable or out-of-stock items in your cart before placing the order.');
-      return;
-    }
-    if (fulfillmentType === 'delivery' && !checkoutAddress.trim()) {
-      showToast('err', 'Please enter a delivery address or select Store Pickup.');
       return;
     }
 
@@ -640,8 +609,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         cart,
         paymentMethod: 'manual_upi_qr',
         utrNumber: cleanedUtr,
-        fulfillmentType,
-        deliveryAddress: fulfillmentType === 'delivery' ? checkoutAddress.trim() : '',
+        fulfillmentType: 'pickup',
         clientOrderId: clientOrderIdRef.current,
         settings: activeSettings,
       });
@@ -1500,27 +1468,31 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             </span>
                             <span className="text-xs text-slate-400">·</span>
                             <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700">
-                              {ord.fulfillment_type === 'pickup' ? (
+                              {ord.fulfillment_type === 'delivery' ? (
                                 <>
-                                  <Store className="h-3.5 w-3.5 text-amber-700" />
-                                  Store Pickup
+                                  <MapPin className="h-3.5 w-3.5 text-slate-500" />
+                                  Delivery (Legacy)
                                 </>
                               ) : (
                                 <>
-                                  <MapPin className="h-3.5 w-3.5 text-emerald-700" />
-                                  Delivery
+                                  <Store className="h-3.5 w-3.5 text-amber-700" />
+                                  Pickup
                                 </>
                               )}
                             </span>
                           </div>
-                          {ord.fulfillment_type !== 'pickup' && ord.delivery_address && (
+                          {ord.fulfillment_type === 'delivery' && ord.delivery_address ? (
                             <p className="mt-1 text-[11px] text-slate-500">
                               Deliver to: <span className="font-medium text-slate-700">{ord.delivery_address}</span>
+                            </p>
+                          ) : (
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Collect your order at Sri Fresh Cuts.
                             </p>
                           )}
                           <div className="mt-1.5 flex flex-wrap items-center gap-4">
                             <StatusText status={ord.payment_status} />
-                            <StatusText status={ord.order_status} />
+                            <StatusText status={displayCustomerOrderStatus(ord.order_status)} />
                           </div>
                           {(ord.status_updated_at || ord.updated_at) && (
                             <p className="mt-1 text-[11px] text-slate-500">
@@ -1610,7 +1582,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       </div>
 
                       {stageIdx >= 0 && (
-                        <div className="mt-5 grid grid-cols-3 gap-2 border-t border-slate-100 pt-4 sm:grid-cols-6">
+                        <div className="mt-5 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4">
                           {ORDER_STEPS.map((step, i) => (
                             <div key={step} className="text-center">
                               <div
@@ -1838,7 +1810,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       </div>
 
                       {stageIdx >= 0 && pre.payment_verified && (
-                        <div className="mt-5 grid grid-cols-3 gap-2 border-t border-slate-100 pt-4 sm:grid-cols-6">
+                        <div className="mt-5 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4">
                           {ORDER_STEPS.map((step, i) => (
                             <div key={step} className="text-center">
                               <div
@@ -2133,81 +2105,22 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 ))}
               </div>
               <div className="space-y-4 border-t border-slate-100 pt-3">
-                {/* Fulfillment Type: Delivery vs Pickup */}
-                <div>
-                  <p className="mb-1.5 text-xs font-medium text-slate-700">Order Fulfillment</p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setFulfillmentType('delivery')}
-                      className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-left text-xs font-medium transition-colors ${
-                        fulfillmentType === 'delivery'
-                          ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
-                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      <MapPin className="h-4 w-4 shrink-0" />
-                      <span>
-                        <span className="block font-semibold">Delivery</span>
-                        <span className="text-[11px] opacity-80">Deliver to address</span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFulfillmentType('pickup')}
-                      className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-left text-xs font-medium transition-colors ${
-                        fulfillmentType === 'pickup'
-                          ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
-                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      <Store className="h-4 w-4 shrink-0" />
-                      <span>
-                        <span className="block font-semibold">Pickup</span>
-                        <span className="text-[11px] opacity-80">Collect at store</span>
-                      </span>
-                    </button>
+                {/* Store Pickup Only */}
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950">
+                  <div className="flex items-start gap-2.5">
+                    <Store className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    <div>
+                      <p className="font-semibold">Pickup Only</p>
+                      <p className="mt-0.5 text-amber-900">
+                        Collect your order at Sri Fresh Cuts.
+                      </p>
+                      <p className="mt-1 text-[11px] text-amber-900/90">
+                        {settings?.store_address || 'Puloor, Kariapatti'}
+                        {settings?.pickup_hours ? ` · ${settings.pickup_hours}` : ''}
+                      </p>
+                    </div>
                   </div>
                 </div>
-
-                {fulfillmentType === 'delivery' ? (
-                  <div>
-                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                      <label htmlFor="checkout-address-input" className="text-xs font-medium text-slate-700">
-                        Delivery Address <span className="text-rose-600">*</span>
-                      </label>
-                      {checkoutAddress.trim() !== DEFAULT_DELIVERY_ADDRESS && (
-                        <button
-                          type="button"
-                          onClick={() => setCheckoutAddress(DEFAULT_DELIVERY_ADDRESS)}
-                          className="text-[11px] font-semibold text-emerald-700 hover:underline"
-                        >
-                          Use {DEFAULT_DELIVERY_ADDRESS}
-                        </button>
-                      )}
-                    </div>
-                    <textarea
-                      id="checkout-address-input"
-                      rows={2}
-                      required
-                      value={checkoutAddress}
-                      onChange={(e) => setCheckoutAddress(e.target.value)}
-                      placeholder={DEFAULT_DELIVERY_ADDRESS}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs outline-none focus:border-emerald-700"
-                    />
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      Changes here apply to this order only and will not overwrite your saved profile address.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-950">
-                    <p className="font-semibold">Store Pickup Selected (No delivery address required)</p>
-                    <p className="mt-0.5 text-[11px] text-amber-900">
-                      {settings?.store_address || DEFAULT_DELIVERY_ADDRESS}
-                      {settings?.pickup_hours ? ` · ${settings.pickup_hours}` : ''}
-                    </p>
-                  </div>
-                )}
 
                 {/* UPI QR Payment (Only active payment method) */}
                 <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
@@ -2289,15 +2202,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               </div>
             </div>
             <div className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white px-5 py-4 sm:px-6">
-              {checkoutDeliveryCharge > 0 && (
-                <div className="flex items-center justify-between text-xs text-slate-600">
-                  <span>Items {formatINR(cartTotal)} + Delivery {formatINR(checkoutDeliveryCharge)}</span>
-                  <span className="font-mono tabular-nums">{formatINR(checkoutPayableTotal)}</span>
-                </div>
-              )}
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium text-slate-700">
-                  Payable Total ({fulfillmentType === 'pickup' ? 'Pickup' : 'Delivery'})
+                  Payable Total (Pickup)
                 </span>
                 <span className="font-display text-2xl font-bold text-slate-900 tabular-nums">
                   {formatINR(checkoutPayableTotal)}
@@ -2610,11 +2517,11 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             <p className="mt-1.5 text-xs font-medium text-slate-700">
               Fulfillment:{' '}
               <strong>
-                {confirmedOrder.fulfillment_type === 'pickup' ? 'Store Pickup' : 'Delivery'}
+                {confirmedOrder.fulfillment_type === 'delivery' ? 'Delivery (Legacy)' : 'Pickup'}
               </strong>
-              {confirmedOrder.fulfillment_type !== 'pickup' && confirmedOrder.delivery_address
+              {confirmedOrder.fulfillment_type === 'delivery' && confirmedOrder.delivery_address
                 ? ` — ${confirmedOrder.delivery_address}`
-                : ''}
+                : ' — Collect your order at Sri Fresh Cuts.'}
             </p>
             <div className="mt-5 divide-y divide-slate-100 border-y border-slate-200 text-sm">
               {confirmedOrder.items.map((item) => (

@@ -128,6 +128,8 @@ export interface ShopkeeperVariant {
   updated_at: string;
 }
 
+export type ActiveOrderStatus = 'Confirmed' | 'Delivered';
+
 export type NormalOrderStatus =
   | 'Pending'
   | 'Awaiting Payment'
@@ -166,7 +168,8 @@ export type PaymentProofStatus = 'submitted' | 'approved' | 'rejected';
 export const isManualUpiMethod = (method?: string | null): boolean =>
   method === 'manual_upi' || method === 'manual_upi_qr';
 
-export type FulfillmentType = 'delivery' | 'pickup';
+// New orders are strictly 'pickup'; 'delivery' is retained read-only for historical Firestore records.
+export type FulfillmentType = 'pickup' | 'delivery';
 
 export interface OrderItem {
   id: string;
