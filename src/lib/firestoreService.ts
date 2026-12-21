@@ -38,11 +38,13 @@ import {
   fetchSignedPaymentProofUrl,
   uploadPaymentProofToCloudinary,
 } from './cloudinaryUpload';
+import { DEFAULT_DELIVERY_ADDRESS, normalizeAndValidateUtr } from './api';
 import type {
   AuthSessionUser,
   CartItem,
   Category,
   CustomerRecord,
+  FulfillmentType,
   InventoryLog,
   ManualUpiSettings,
   NormalOrderStatus,
@@ -56,11 +58,13 @@ import type {
   PaymentStatus,
   PaymentTransactionRecord,
   PaymentVerificationSubmission,
+  PersistedCartItem,
   PreOrder,
   PreOrderStatus,
   Product,
   ProductVariant,
   SellingUnit,
+  SellingUnitMeasurement,
   ShopkeeperOrder,
   ShopkeeperPreOrder,
   ShopkeeperProduct,
@@ -663,6 +667,11 @@ function mapProduct(
     price: Number(d.price || 0),
     purchase_cost: purchaseCost,
     unit: (d.unit as SellingUnit) || 'KG',
+    selling_unit_qty: typeof d.sellingUnitQty === 'number' && d.sellingUnitQty > 0 ? d.sellingUnitQty : undefined,
+    selling_unit_measurement:
+      d.sellingUnitMeasurement === 'gram' || d.sellingUnitMeasurement === 'kg'
+        ? d.sellingUnitMeasurement
+        : undefined,
     stock_quantity: Number(d.stockQuantity || 0),
     availability: (d.availability as Product['availability']) || 'available',
     featured: Boolean(d.featured),
@@ -711,6 +720,11 @@ function mapShopkeeperProduct(
     description: String(d.description || ''),
     image_url: String(d.imageUrl || ''),
     unit: (d.unit as SellingUnit) || 'KG',
+    selling_unit_qty: typeof d.sellingUnitQty === 'number' && d.sellingUnitQty > 0 ? d.sellingUnitQty : undefined,
+    selling_unit_measurement:
+      d.sellingUnitMeasurement === 'gram' || d.sellingUnitMeasurement === 'kg'
+        ? d.sellingUnitMeasurement
+        : undefined,
     stock_quantity: Number(d.stockQuantity || 0),
     availability: (d.availability as ShopkeeperProduct['availability']) || 'available',
     updated_at: toIso(d.updatedAt),
@@ -730,12 +744,14 @@ function mapOrder(id: string, d: Record<string, unknown>): Order {
     customer_name: String(d.customerName || ''),
     customer_mobile: String(d.customerMobile || ''),
     customer_email: String(d.customerEmail || ''),
+    fulfillment_type: d.fulfillmentType === 'pickup' ? 'pickup' : 'delivery',
     delivery_address: String(d.deliveryAddress || ''),
     delivery_instructions: String(d.deliveryInstructions || ''),
     items: rawItems.map((it, idx) => ({
       id: String(it.id || `${id}-item-${idx}`),
       order_id: id,
       product_id: String(it.productId || ''),
+      product_code: it.productCode ? String(it.productCode) : undefined,
       variant_id: it.variantId ? String(it.variantId) : undefined,
       variant_code: it.variantCode ? Number(it.variantCode) : undefined,
       pack_size: it.packSize ? String(it.packSize) : undefined,
@@ -766,6 +782,10 @@ function mapOrder(id: string, d: Record<string, unknown>): Order {
     approved_by_admin_id: d.approvedByAdminId ? String(d.approvedByAdminId) : null,
     approved_at: d.approvedAt ? toIso(d.approvedAt) : null,
     processed_by_shopkeeper_id: d.processedByShopkeeperId ? String(d.processedByShopkeeperId) : null,
+    stock_deducted: Boolean(d.stockDeducted),
+    stock_restored: Boolean(d.stockRestored),
+    collected_at: d.collectedAt ? toIso(d.collectedAt) : null,
+    delivered_at: d.deliveredAt ? toIso(d.deliveredAt) : null,
     status_updated_at: d.statusUpdatedAt ? toIso(d.statusUpdatedAt) : undefined,
     status_updated_by_uid: d.statusUpdatedByUid ? String(d.statusUpdatedByUid) : undefined,
     status_updated_by_role:
@@ -786,10 +806,13 @@ function mapShopkeeperOrder(id: string, d: Record<string, unknown>): ShopkeeperO
     customer_id: String(d.customerId || ''),
     customer_name: String(d.customerName || ''),
     customer_mobile: String(d.customerMobile || ''),
+    fulfillment_type: d.fulfillmentType === 'pickup' ? 'pickup' : 'delivery',
+    delivery_address: d.deliveryAddress ? String(d.deliveryAddress) : undefined,
     delivery_instructions: d.deliveryInstructions ? String(d.deliveryInstructions) : undefined,
     items: rawItems.map((it) => ({
       variant_code: it.variantCode ? Number(it.variantCode) : undefined,
       product_id: String(it.productId || ''),
+      product_code: it.productCode ? String(it.productCode) : undefined,
       product_name: String(it.productName || ''),
       pack_size: it.packSize ? String(it.packSize) : undefined,
       unit: (it.unit as SellingUnit) || 'KG',
@@ -797,6 +820,7 @@ function mapShopkeeperOrder(id: string, d: Record<string, unknown>): ShopkeeperO
     })),
     order_status: (d.orderStatus as NormalOrderStatus) || 'Confirmed',
     processed_by_shopkeeper_id: d.processedByShopkeeperId ? String(d.processedByShopkeeperId) : null,
+    delivered_at: d.deliveredAt ? toIso(d.deliveredAt) : null,
     status_updated_at: d.statusUpdatedAt ? toIso(d.statusUpdatedAt) : undefined,
     status_updated_by_uid: d.statusUpdatedByUid ? String(d.statusUpdatedByUid) : undefined,
     status_updated_by_role:
@@ -1147,17 +1171,133 @@ export function subscribeCustomerPreOrders(
   );
 }
 
+// ---------------------------------------------------------------------------
+// Per-User Persisted Shopping Cart (/carts/{uid})
+// ---------------------------------------------------------------------------
+export async function fetchUserCart(uid: string): Promise<PersistedCartItem[]> {
+  if (!uid) return [];
+  try {
+    const snap = await getDoc(doc(db, 'carts', uid));
+    if (!snap.exists()) return [];
+    const data = snap.data() as Record<string, unknown>;
+    const rawItems = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
+    return rawItems
+      .filter((it) => it && typeof it.productId === 'string' && it.productId.trim().length > 0)
+      .slice(0, 50)
+      .map((it) => ({
+        product_id: String(it.productId),
+        product_code: String(it.productCode || ''),
+        product_name: String(it.productName || ''),
+        variant_id: String(it.variantId || ''),
+        variant_code: Number(it.variantCode || 101),
+        pack_size: String(it.packSize || ''),
+        unit: ((it.unit as SellingUnit) || 'Packet'),
+        selling_unit_qty: typeof it.sellingUnitQty === 'number' ? it.sellingUnitQty : undefined,
+        selling_unit_measurement:
+          it.sellingUnitMeasurement === 'gram' || it.sellingUnitMeasurement === 'kg'
+            ? it.sellingUnitMeasurement
+            : undefined,
+        price: Number(it.price || 0),
+        image_url: String(it.imageUrl || ''),
+        quantity: Math.max(1, Math.floor(Number(it.quantity || 1))),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveUserCart(uid: string, items: CartItem[]): Promise<void> {
+  if (!uid) return;
+  const serialized = items.slice(0, 50).map((c) => {
+    const entry: Record<string, unknown> = {
+      productId: c.product.id,
+      productCode: c.product.product_code || '',
+      productName: c.product.product_name.slice(0, 140),
+      variantId: c.variant.id,
+      variantCode: c.variant.variant_code,
+      packSize: (c.variant.pack_size || '').slice(0, 60),
+      unit: c.variant.unit,
+      price: roundMoney(c.variant.price),
+      imageUrl: (c.variant.image_url || c.product.image_url || '').slice(0, 2048),
+      quantity: Math.max(1, Math.floor(c.quantity)),
+    };
+    if (typeof c.product.selling_unit_qty === 'number') {
+      entry.sellingUnitQty = c.product.selling_unit_qty;
+    }
+    if (c.product.selling_unit_measurement) {
+      entry.sellingUnitMeasurement = c.product.selling_unit_measurement;
+    }
+    return entry;
+  });
+  await setDoc(doc(db, 'carts', uid), {
+    uid,
+    items: serialized,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function clearUserCart(uid: string): Promise<void> {
+  if (!uid) return;
+  await setDoc(doc(db, 'carts', uid), {
+    uid,
+    items: [],
+    updatedAt: serverTimestamp(),
+  });
+}
+
 export async function createCustomerOrder(input: {
   user: AuthSessionUser;
   cart: CartItem[];
-  paymentMethod: 'manual_upi' | 'cod';
+  paymentMethod: 'manual_upi' | 'manual_upi_qr';
+  utrNumber: string;
+  fulfillmentType?: FulfillmentType;
   deliveryAddress?: string;
-  deliveryInstructions?: string;
+  clientOrderId?: string;
   settings: StoreSettings;
-}): Promise<{ order: Order; paymentId: string }> {
+}): Promise<{ order: Order; paymentId: string; deduplicated?: boolean }> {
   if (input.cart.length === 0) throw new Error('Your cart is empty.');
+
+  const invalidMethod =
+    input.paymentMethod !== 'manual_upi' && input.paymentMethod !== 'manual_upi_qr';
+  if (invalidMethod) {
+    throw new Error('Cash on Delivery is no longer available. Please pay via UPI QR and enter your UTR number.');
+  }
+
+  const normalizedMethod: PaymentProviderMethod = 'manual_upi_qr';
+  const check = normalizeAndValidateUtr(input.utrNumber || '');
+  if (!check.valid) throw new Error(check.error || 'Please enter a valid UTR number.');
+  const cleanedUtr = check.value;
+
+  const fulfillmentType: FulfillmentType = input.fulfillmentType === 'pickup' ? 'pickup' : 'delivery';
+  const deliveryAddr =
+    fulfillmentType === 'pickup'
+      ? ''
+      : (input.deliveryAddress ?? DEFAULT_DELIVERY_ADDRESS).trim().slice(0, 500);
+  if (fulfillmentType === 'delivery' && !deliveryAddr) {
+    throw new Error('Please enter a delivery address or choose Store Pickup.');
+  }
+
+  // Use a deterministic client-supplied order doc ID when provided so double-clicks / retries are 100% idempotent.
+  const sanitizedClientOrderId =
+    input.clientOrderId && /^[a-zA-Z0-9_-]{8,80}$/.test(input.clientOrderId)
+      ? input.clientOrderId
+      : '';
+  const docId = sanitizedClientOrderId || makeDocId('ord');
+
+  // Pre-flight idempotency check (avoids consuming a sequence number on duplicate retries)
+  if (sanitizedClientOrderId) {
+    const existingSnap = await getDoc(doc(db, 'orders', docId));
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Record<string, unknown>;
+      return {
+        order: mapOrder(docId, existingData),
+        paymentId: String(existingData.utrNumber || cleanedUtr),
+        deduplicated: true,
+      };
+    }
+  }
+
   const seq = await nextSequenceNumber('order');
-  const docId = makeDocId('ord');
   const orderRef = `ORD${seq}`;
   const paymentDocId = makeDocId('pay');
 
@@ -1167,6 +1307,7 @@ export async function createCustomerOrder(input: {
     return {
       id: `${docId}-i${idx + 1}`,
       productId: c.product.id,
+      productCode: (c.product.product_code || '').trim().slice(0, 32),
       variantId: c.variant.id,
       variantCode: c.variant.variant_code,
       packSize: c.variant.pack_size,
@@ -1178,96 +1319,280 @@ export async function createCustomerOrder(input: {
     };
   });
 
+  // Aggregate requested quantities per product & variant so stock deduction is always exact
+  const prodTotals = new Map<string, number>();
+  const varTotals = new Map<string, number>();
+  for (const it of itemsPayload) {
+    prodTotals.set(it.productId, (prodTotals.get(it.productId) || 0) + it.quantity);
+    if (it.variantId) {
+      varTotals.set(it.variantId, (varTotals.get(it.variantId) || 0) + it.quantity);
+    }
+  }
+
   const subtotal = roundMoney(itemsPayload.reduce((sum, it) => sum + it.subtotal, 0));
   const freeThreshold = Number(input.settings.free_delivery_threshold || 0);
   const baseDelivery = Number(input.settings.delivery_charge || 0);
-  const deliveryCharge = freeThreshold > 0 && subtotal >= freeThreshold ? 0 : baseDelivery;
+  const deliveryCharge =
+    fulfillmentType === 'pickup'
+      ? 0
+      : freeThreshold > 0 && subtotal >= freeThreshold
+      ? 0
+      : baseDelivery;
   const totalAmount = roundMoney(subtotal + deliveryCharge);
 
-  const paymentStatus: PaymentStatus =
-    input.paymentMethod === 'cod' ? 'Pending' : 'Awaiting Payment';
-  const orderStatus: NormalOrderStatus =
-    input.paymentMethod === 'cod' ? 'Pending' : 'Awaiting Payment';
+  const paymentStatus: PaymentStatus = 'UTR Submitted / Unverified';
+  const orderStatus: NormalOrderStatus = 'Confirmed';
+  const actorName = (input.user.full_name || input.user.email || 'Customer').slice(0, 120);
 
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'orders', docId), {
-    id: docId,
-    orderId: orderRef,
-    customerUid: input.user.id,
-    customerId: input.user.customer_id || `USR-${input.user.id.slice(0, 6)}`,
-    customerName: input.user.full_name.slice(0, 120),
-    customerMobile: input.user.mobile_number.slice(0, 32),
-    customerEmail: input.user.email.slice(0, 200),
-    deliveryAddress: (input.deliveryAddress || input.user.address || '').slice(0, 500),
-    deliveryInstructions: (input.deliveryInstructions || '').slice(0, 500),
-    items: itemsPayload,
-    subtotal,
-    deliveryCharge,
-    discount: 0,
-    totalAmount,
-    paymentMethod: input.paymentMethod,
-    paymentStatus,
-    paymentVerified: false,
-    orderStatus,
-    razorpayOrderId: '',
-    razorpayPaymentId: '',
-    statusUpdatedAt: serverTimestamp(),
-    statusUpdatedByUid: input.user.id,
-    statusUpdatedByRole: 'customer',
-    statusUpdatedByName: input.user.full_name.slice(0, 120),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  appendOrderStatusHistory(batch, {
-    orderInternalId: docId,
-    orderRef,
-    orderKind: 'normal',
-    previousStatus: '',
-    newStatus: orderStatus,
-    actor: input.user,
-    role: 'customer',
-  });
-
-  batch.set(doc(db, 'payments', paymentDocId), {
-    id: paymentDocId,
-    orderId: orderRef,
-    preOrderId: null,
-    customerUid: input.user.id,
-    customerId: input.user.customer_id || `USR-${input.user.id.slice(0, 6)}`,
-    customerName: input.user.full_name.slice(0, 120),
-    paymentMethod: input.paymentMethod,
-    paymentGateway: input.paymentMethod === 'cod' ? 'Cash on Delivery' : 'Manual UPI',
-    gatewayMode: input.paymentMethod === 'cod' ? 'cod' : 'manual_upi',
-    transactionId: input.paymentMethod === 'cod' ? `COD-${orderRef}` : '',
-    razorpayOrderId: '',
-    amount: totalAmount,
-    currency: 'INR',
-    paymentType: 'normal_order',
-    status: paymentStatus,
-    verified: false,
-    gatewayReference: '',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  const notifId = makeDocId('ntf');
-  batch.set(doc(db, 'notifications', notifId), {
-    id: notifId,
-    recipientRole: 'admin',
-    recipientUid: '',
-    title: input.paymentMethod === 'cod' ? 'New COD Order' : 'New Order Awaiting Payment',
-    message: `${input.user.full_name} placed ${orderRef} (${input.paymentMethod.toUpperCase()}) for ₹${totalAmount.toFixed(2)}.`,
-    type: 'order',
-    referenceId: orderRef,
-    read: false,
-    createdAt: serverTimestamp(),
-  });
+  let existingOrderResult: Order | null = null;
+  let finalizedItems = itemsPayload;
 
   try {
-    await batch.commit();
+    await runTransaction(db, async (tx) => {
+      // 1. ALL READS FIRST (Firestore transaction requirement)
+      const orderRefDoc = doc(db, 'orders', docId);
+      const existingOrderSnap = await tx.get(orderRefDoc);
+      if (existingOrderSnap.exists()) {
+        existingOrderResult = mapOrder(docId, existingOrderSnap.data() as Record<string, unknown>);
+        return;
+      }
+
+      const prodSnaps = new Map<string, Awaited<ReturnType<typeof tx.get>>>();
+      for (const pid of prodTotals.keys()) {
+        prodSnaps.set(pid, await tx.get(doc(db, 'products', pid)));
+      }
+      const varSnaps = new Map<string, Awaited<ReturnType<typeof tx.get>>>();
+      for (const vid of varTotals.keys()) {
+        varSnaps.set(vid, await tx.get(doc(db, 'productVariants', vid)));
+      }
+
+      // 2. VALIDATE STOCK & AVAILABILITY
+      for (const [pid, qtyNeeded] of prodTotals.entries()) {
+        const snap = prodSnaps.get(pid);
+        if (!snap || !snap.exists()) {
+          throw new Error('One of the products in your cart is no longer available.');
+        }
+        const pd = snap.data() as Record<string, unknown>;
+        if (pd.availability === 'disabled') {
+          throw new Error(`${String(pd.productName || 'Product')} is currently unavailable.`);
+        }
+        const currentStock = Math.max(0, Math.floor(Number(pd.stockQuantity || 0)));
+        if (currentStock < qtyNeeded) {
+          throw new Error(
+            `Only ${currentStock} packet${currentStock === 1 ? '' : 's'} of ${String(pd.productName || 'this item')} available in stock.`
+          );
+        }
+      }
+      for (const [vid, qtyNeeded] of varTotals.entries()) {
+        const snap = varSnaps.get(vid);
+        if (snap && snap.exists()) {
+          const vd = snap.data() as Record<string, unknown>;
+          if (vd.availability === 'disabled') {
+            throw new Error('One of the selected pack sizes is currently unavailable.');
+          }
+          const currentStock = Math.max(0, Math.floor(Number(vd.stockQuantity || 0)));
+          if (currentStock < qtyNeeded) {
+            throw new Error(
+              `Only ${currentStock} packet${currentStock === 1 ? '' : 's'} left for the selected pack size (${String(vd.packSize || '')}).`
+            );
+          }
+        }
+      }
+
+      // Resolve authoritative Product IDs (productCode) directly from Firestore product docs
+      const itemsWithAuthoritativeCodes = itemsPayload.map((it) => {
+        const pd = prodSnaps.get(it.productId)?.data() as Record<string, unknown> | undefined;
+        const authoritativeCode = String(pd?.productCode || it.productCode || '').trim().slice(0, 32);
+        return {
+          ...it,
+          productCode: authoritativeCode,
+        };
+      });
+      finalizedItems = itemsWithAuthoritativeCodes;
+
+      // 3. ATOMIC STOCK DEDUCTION + INVENTORY AUDIT LOGS
+      for (const [pid, qtyNeeded] of prodTotals.entries()) {
+        const snap = prodSnaps.get(pid)!;
+        const pd = snap.data() as Record<string, unknown>;
+        const prevQty = Math.max(0, Math.floor(Number(pd.stockQuantity || 0)));
+        const nextQty = Math.max(0, prevQty - qtyNeeded);
+        const nextAvail = nextQty === 0 ? 'out_of_stock' : 'available';
+        tx.update(doc(db, 'products', pid), {
+          stockQuantity: nextQty,
+          availability: nextAvail,
+          updatedAt: serverTimestamp(),
+        });
+        const logId = makeDocId('log');
+        tx.set(doc(db, 'inventoryLogs', logId), {
+          id: logId,
+          productId: pid,
+          productCode: String(pd.productCode || '').slice(0, 32),
+          productName: String(pd.productName || '').slice(0, 140),
+          changeType: 'order_deduct',
+          quantityChanged: nextQty - prevQty,
+          previousQuantity: prevQty,
+          newQuantity: nextQty,
+          referenceId: orderRef,
+          reason: `Order placed (${orderRef})`,
+          note: `Deducted ${qtyNeeded} packet${qtyNeeded === 1 ? '' : 's'} for ${fulfillmentType === 'pickup' ? 'pickup' : 'delivery'} order ${orderRef}`,
+          actorUid: input.user.id,
+          actorRole: 'customer',
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      for (const [vid, qtyNeeded] of varTotals.entries()) {
+        const snap = varSnaps.get(vid);
+        if (snap && snap.exists()) {
+          const vd = snap.data() as Record<string, unknown>;
+          const prevQty = Math.max(0, Math.floor(Number(vd.stockQuantity || 0)));
+          const nextQty = Math.max(0, prevQty - qtyNeeded);
+          tx.update(doc(db, 'productVariants', vid), {
+            stockQuantity: nextQty,
+            availability: nextQty === 0 ? 'out_of_stock' : 'available',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      // 4. ATOMIC UTR UNIQUENESS LOCK (zero-PII doc keyed by uppercase UTR)
+      tx.set(doc(db, 'utrLocks', cleanedUtr), {
+        createdAt: serverTimestamp(),
+      });
+
+      // 5. CREATE ORDER
+      const orderDoc: Record<string, unknown> = {
+        id: docId,
+        orderId: orderRef,
+        customerUid: input.user.id,
+        customerId: input.user.customer_id || `USR-${input.user.id.slice(0, 6)}`,
+        customerName: input.user.full_name.slice(0, 120),
+        customerMobile: input.user.mobile_number.slice(0, 32),
+        customerEmail: input.user.email.slice(0, 200),
+        fulfillmentType,
+        deliveryAddress: deliveryAddr,
+        items: itemsWithAuthoritativeCodes,
+        subtotal,
+        deliveryCharge,
+        discount: 0,
+        totalAmount,
+        paymentMethod: normalizedMethod,
+        paymentStatus,
+        paymentVerified: false,
+        orderStatus,
+        razorpayOrderId: '',
+        razorpayPaymentId: '',
+        utrNumber: cleanedUtr,
+        stockDeducted: true,
+        stockRestored: false,
+        statusUpdatedAt: serverTimestamp(),
+        statusUpdatedByUid: input.user.id,
+        statusUpdatedByRole: 'customer',
+        statusUpdatedByName: actorName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      tx.set(orderRefDoc, orderDoc);
+
+      // 6. AUTO-CREATE STRICTLY PRICE-FREE SHOPKEEPER MIRROR FOR CONFIRMED UPI ORDERS
+      tx.set(doc(db, 'shopkeeperOrders', docId), {
+        id: docId,
+        orderId: orderRef,
+        customerId: input.user.customer_id || `USR-${input.user.id.slice(0, 6)}`,
+        customerName: input.user.full_name.slice(0, 120),
+        customerMobile: input.user.mobile_number.slice(0, 32),
+        fulfillmentType,
+        deliveryAddress: deliveryAddr,
+        items: itemsWithAuthoritativeCodes.map((it) => ({
+          productId: it.productId,
+          productCode: it.productCode,
+          variantCode: it.variantCode || 0,
+          productName: it.productName,
+          packSize: it.packSize || '',
+          unit: it.unit,
+          quantity: it.quantity,
+        })),
+        orderStatus: 'Confirmed',
+        processedByShopkeeperId: null,
+        statusUpdatedAt: serverTimestamp(),
+        statusUpdatedByUid: input.user.id,
+        statusUpdatedByRole: 'customer',
+        statusUpdatedByName: actorName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // 7. INITIAL STATUS HISTORY ENTRY
+      const histId = makeDocId('osh');
+      tx.set(doc(db, 'orderStatusHistory', histId), {
+        id: histId,
+        orderInternalId: docId,
+        orderRef,
+        orderKind: 'normal',
+        previousStatus: '',
+        newStatus: orderStatus,
+        updatedByUid: input.user.id,
+        updatedByRole: 'customer',
+        updatedByName: actorName,
+        timestamp: serverTimestamp(),
+      });
+
+      // 8. PAYMENT RECORD (NEVER exposed to shopkeeper)
+      tx.set(doc(db, 'payments', paymentDocId), {
+        id: paymentDocId,
+        orderId: orderRef,
+        preOrderId: null,
+        customerUid: input.user.id,
+        customerId: input.user.customer_id || `USR-${input.user.id.slice(0, 6)}`,
+        customerName: input.user.full_name.slice(0, 120),
+        paymentMethod: normalizedMethod,
+        paymentGateway: 'Manual UPI',
+        gatewayMode: 'manual_upi',
+        transactionId: cleanedUtr,
+        razorpayOrderId: '',
+        amount: totalAmount,
+        currency: 'INR',
+        paymentType: 'normal_order',
+        status: 'Pending',
+        verified: false,
+        gatewayReference: cleanedUtr,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // 9. ADMIN NOTIFICATION
+      const notifId = makeDocId('ntf');
+      tx.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientRole: 'admin',
+        recipientUid: '',
+        title: `New Confirmed UPI Order (${fulfillmentType === 'pickup' ? 'Pickup' : 'Delivery'})`,
+        message: `${input.user.full_name} placed ${orderRef} (${fulfillmentType === 'pickup' ? 'Store Pickup' : 'Delivery'} · UPI + UTR) for ₹${totalAmount.toFixed(2)}.`,
+        type: 'order',
+        referenceId: orderRef,
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    });
   } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'permission-denied') {
+      throw new Error(
+        'This UTR number may already have been submitted for another order, or the order could not be saved. Please check your UTR and try again.'
+      );
+    }
+    if (err instanceof Error && !code) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `orders/${docId}`);
+  }
+
+  if (existingOrderResult) {
+    return {
+      order: existingOrderResult,
+      paymentId: (existingOrderResult as Order).utr_number || cleanedUtr,
+      deduplicated: true,
+    };
   }
 
   const nowIso = new Date().toISOString();
@@ -1281,12 +1606,13 @@ export async function createCustomerOrder(input: {
       customer_name: input.user.full_name,
       customer_mobile: input.user.mobile_number,
       customer_email: input.user.email,
-      delivery_address: input.deliveryAddress || input.user.address || '',
-      delivery_instructions: input.deliveryInstructions || '',
-      items: itemsPayload.map((it) => ({
+      fulfillment_type: fulfillmentType,
+      delivery_address: deliveryAddr,
+      items: finalizedItems.map((it) => ({
         id: it.id,
         order_id: docId,
         product_id: it.productId,
+        product_code: it.productCode || undefined,
         variant_id: it.variantId,
         variant_code: it.variantCode,
         pack_size: it.packSize,
@@ -1300,10 +1626,13 @@ export async function createCustomerOrder(input: {
       delivery_charge: deliveryCharge,
       discount: 0,
       total_amount: totalAmount,
-      payment_method: input.paymentMethod,
+      payment_method: normalizedMethod,
       payment_status: paymentStatus,
       payment_verified: false,
       order_status: orderStatus,
+      utr_number: cleanedUtr,
+      stock_deducted: true,
+      stock_restored: false,
       razorpay_order_id: '',
       razorpay_payment_id: '',
       processed_by_shopkeeper_id: null,
@@ -1640,48 +1969,14 @@ export async function markAllNotificationsRead(ids: string[]): Promise<void> {
 // SHOPKEEPER DATA LAYER (STRICTLY PRICE-FREE COLLECTIONS ONLY)
 // ---------------------------------------------------------------------------
 export function subscribeShopkeeperWorkspace(callbacks: {
-  onProducts: (products: ShopkeeperProduct[]) => void;
-  onCategories: (categories: Category[]) => void;
+  onProducts?: (products: ShopkeeperProduct[]) => void;
+  onCategories?: (categories: Category[]) => void;
   onOrders: (orders: ShopkeeperOrder[]) => void;
-  onPreOrders: (preOrders: ShopkeeperPreOrder[]) => void;
+  onPreOrders?: (preOrders: ShopkeeperPreOrder[]) => void;
   onError?: (err: Error) => void;
 }): Unsubscribe {
-  let rawProds: { id: string; data: Record<string, unknown> }[] = [];
-  let rawVars: ShopkeeperVariant[] = [];
-
-  const emitProducts = () => {
-    const merged = rawProds
-      .map((p) => mapShopkeeperProduct(p.id, p.data, rawVars))
-      .sort((a, b) => a.product_name.localeCompare(b.product_name));
-    callbacks.onProducts(merged);
-  };
-
-  const unsubCats = onSnapshot(
-    query(collection(db, 'categories'), where('status', '==', 'active'), limit(100)),
-    (snap) => callbacks.onCategories(snap.docs.map((d) => mapCategory(d.id, d.data()))),
-    (err) => callbacks.onError?.(new Error(extractFriendlyError(err)))
-  );
-
-  const unsubVars = onSnapshot(
-    query(collection(db, 'shopkeeperVariants'), limit(300)),
-    (snap) => {
-      rawVars = snap.docs.map((d) => mapShopkeeperVariant(d.id, d.data()));
-      emitProducts();
-    },
-    (err) => callbacks.onError?.(new Error(extractFriendlyError(err)))
-  );
-
-  const unsubProds = onSnapshot(
-    query(collection(db, 'shopkeeperProducts'), limit(200)),
-    (snap) => {
-      rawProds = snap.docs.map((d) => ({ id: d.id, data: d.data() }));
-      emitProducts();
-    },
-    (err) => callbacks.onError?.(new Error(extractFriendlyError(err)))
-  );
-
   const unsubOrders = onSnapshot(
-    query(collection(db, 'shopkeeperOrders'), limit(200)),
+    query(collection(db, 'shopkeeperOrders'), limit(500)),
     (snap) => {
       const list = snap.docs
         .map((d) => mapShopkeeperOrder(d.id, d.data()))
@@ -1691,23 +1986,13 @@ export function subscribeShopkeeperWorkspace(callbacks: {
     (err) => callbacks.onError?.(new Error(extractFriendlyError(err)))
   );
 
-  const unsubPre = onSnapshot(
-    query(collection(db, 'shopkeeperPreOrders'), limit(200)),
-    (snap) => {
-      const list = snap.docs
-        .map((d) => mapShopkeeperPreOrder(d.id, d.data()))
-        .sort((a, b) => b.created_at.localeCompare(a.created_at));
-      callbacks.onPreOrders(list);
-    },
-    (err) => callbacks.onError?.(new Error(extractFriendlyError(err)))
-  );
+  // Deprecated callbacks stay empty since Shopkeepers only access Search Orders & Completed Orders
+  callbacks.onProducts?.([]);
+  callbacks.onCategories?.([]);
+  callbacks.onPreOrders?.([]);
 
   return () => {
-    unsubCats();
-    unsubVars();
-    unsubProds();
     unsubOrders();
-    unsubPre();
   };
 }
 
@@ -1789,9 +2074,21 @@ export async function shopkeeperUpdateOrderStatus(input: {
   status: NormalOrderStatus;
   actor: AuthSessionUser;
 }): Promise<void> {
+  const allowedNext: Record<string, string> = {
+    Confirmed: 'Preparing',
+    Preparing: 'Ready for Delivery',
+    'Ready for Delivery': 'Out for Delivery',
+    'Out for Delivery': 'Delivered',
+  };
+  if (allowedNext[input.previousStatus] !== input.status) {
+    throw new Error(
+      `Invalid status transition from "${input.previousStatus}" to "${input.status}".`
+    );
+  }
+
   const actorName = (input.actor.full_name || input.actor.email || 'Shopkeeper').slice(0, 120);
   const shopkeeperCode = input.actor.shopkeeper_id || input.actor.id;
-  const operationalPatch = {
+  const operationalPatch: Record<string, unknown> = {
     orderStatus: input.status,
     statusUpdatedAt: serverTimestamp(),
     statusUpdatedByUid: input.actor.id,
@@ -1800,6 +2097,9 @@ export async function shopkeeperUpdateOrderStatus(input: {
     processedByShopkeeperId: shopkeeperCode,
     updatedAt: serverTimestamp(),
   };
+  if (input.status === 'Delivered') {
+    operationalPatch.deliveredAt = serverTimestamp();
+  }
 
   const batch = writeBatch(db);
   batch.update(doc(db, 'orders', input.orderId), operationalPatch);
@@ -1979,13 +2279,20 @@ export async function fetchAdminSnapshot(): Promise<AdminDataSnapshot> {
         return {
           id: d.id,
           product_id: String(data.productId || ''),
+          product_code: data.productCode ? String(data.productCode) : undefined,
           product_name: String(data.productName || ''),
           change_type: (data.changeType as InventoryLog['change_type']) || 'manual_set',
           quantity_changed: Number(data.quantityChanged || 0),
           previous_quantity: Number(data.previousQuantity || 0),
           new_quantity: Number(data.newQuantity || 0),
           reference_id: String(data.referenceId || ''),
+          reason: data.reason ? String(data.reason) : undefined,
           note: String(data.note || ''),
+          actor_uid: data.actorUid ? String(data.actorUid) : undefined,
+          actor_role:
+            data.actorRole === 'admin' || data.actorRole === 'shopkeeper' || data.actorRole === 'customer'
+              ? data.actorRole
+              : undefined,
           created_at: toIso(data.createdAt),
         };
       })
@@ -2149,59 +2456,96 @@ export async function adminDeleteCategory(id: string): Promise<void> {
 export async function adminSaveProduct(
   existingId: string | null,
   input: {
+    product_code?: string;
     product_name: string;
-    category_id: string;
+    category_id?: string;
     image_url: string;
     image_public_id?: string;
-    description: string;
+    description?: string;
     price: number;
     purchase_cost?: number;
-    unit: SellingUnit;
+    unit?: SellingUnit;
+    selling_unit_qty?: number;
+    selling_unit_measurement?: SellingUnitMeasurement;
     stock_quantity: number;
-    availability: 'available' | 'out_of_stock' | 'disabled';
-    featured: boolean;
-    seasonal: boolean;
-    offer_label: string;
-    pre_order_enabled: boolean;
-    pre_order_price: number;
-    pre_order_expected_date: string;
-    pre_order_min_qty: number;
-    pre_order_max_qty: number;
-    pre_order_window_start: string;
-    pre_order_window_end: string;
+    availability?: 'available' | 'out_of_stock' | 'disabled';
+    featured?: boolean;
+    seasonal?: boolean;
+    offer_label?: string;
+    pre_order_enabled?: boolean;
+    pre_order_price?: number;
+    pre_order_expected_date?: string;
+    pre_order_min_qty?: number;
+    pre_order_max_qty?: number;
+    pre_order_window_start?: string;
+    pre_order_window_end?: string;
     existingCode?: string;
     existingBookedQty?: number;
   }
 ): Promise<string> {
   const isNew = !existingId;
   const prodId = existingId || makeDocId('prd');
-  const code = input.existingCode || (isNew ? `PRD${await nextSequenceNumber('product')}` : prodId.toUpperCase());
-  const stock = Math.max(0, Math.floor(Number(input.stock_quantity || 0)));
+  const rawCode = (input.product_code || input.existingCode || '').trim().toUpperCase().slice(0, 32);
+  if (!rawCode) {
+    throw new Error('Please enter a unique Product ID (for example: FH-001).');
+  }
+  if (!/^[A-Z0-9_-]{2,32}$/.test(rawCode)) {
+    throw new Error('Product ID can only contain letters, numbers, hyphens, and underscores.');
+  }
+
+  // Validate uniqueness of manual Product ID across products collection
+  const dupSnap = await getDocs(
+    query(collection(db, 'products'), where('productCode', '==', rawCode), limit(5))
+  );
+  if (dupSnap.docs.some((d) => d.id !== prodId)) {
+    throw new Error(`Product ID "${rawCode}" is already used by another product. Please choose a unique ID.`);
+  }
+
+  const name = input.product_name.trim().slice(0, 140);
+  if (!name) throw new Error('Please enter a product name.');
+
+  const unitMeasurement: SellingUnitMeasurement = input.selling_unit_measurement === 'gram' ? 'gram' : 'kg';
+  const unitQty = Number(input.selling_unit_qty);
+  if (!Number.isFinite(unitQty) || unitQty <= 0) {
+    throw new Error('Selling unit quantity must be a positive number (e.g. 250, 500, 1, 2).');
+  }
+  const derivedUnit: SellingUnit = unitMeasurement === 'gram' ? 'Gram' : 'KG';
+  const packLabel = `${unitQty} ${unitMeasurement}`;
+
+  const stockRaw = Number(input.stock_quantity);
+  if (!Number.isFinite(stockRaw) || stockRaw < 0 || !Number.isInteger(stockRaw)) {
+    throw new Error('Available stock must be a whole number of packets (0 or greater).');
+  }
+  const stock = stockRaw;
   const avail = input.availability === 'disabled' ? 'disabled' : stock > 0 ? 'available' : 'out_of_stock';
   const cleanImg = safeUrl(input.image_url);
   const cleanPublicId = cleanImg ? (input.image_public_id || '').trim().slice(0, 200) : '';
-  const price = roundMoney(Number(input.price || 0));
-  const prePrice = roundMoney(Number(input.pre_order_price || price));
-  const purchaseCost = roundMoney(Number(input.purchase_cost || 0));
+  const priceRaw = Number(input.price);
+  if (!Number.isFinite(priceRaw) || priceRaw < 0) {
+    throw new Error('Selling price must be 0 or greater.');
+  }
+  const price = roundMoney(priceRaw);
+  const prePrice = roundMoney(Number(input.pre_order_price ?? price));
 
   const batch = writeBatch(db);
 
-  // 1. Customer/Admin catalog doc (NO purchaseCost!)
+  // 1. Customer/Admin catalog doc (NO purchaseCost, categoryId optional for legacy compatibility)
   const prodData: Record<string, unknown> = {
     id: prodId,
-    productCode: code.slice(0, 32),
-    productName: input.product_name.trim().slice(0, 140),
-    categoryId: input.category_id,
+    productCode: rawCode,
+    productName: name,
     imageUrl: cleanImg,
     imagePublicId: cleanPublicId,
-    description: input.description.trim().slice(0, 2000),
+    description: (input.description || '').trim().slice(0, 2000),
     price,
-    unit: input.unit,
+    unit: derivedUnit,
+    sellingUnitQty: unitQty,
+    sellingUnitMeasurement: unitMeasurement,
     stockQuantity: stock,
     availability: avail,
     featured: Boolean(input.featured),
     seasonal: Boolean(input.seasonal),
-    offerLabel: input.offer_label.trim().slice(0, 80),
+    offerLabel: (input.offer_label || '').trim().slice(0, 80),
     preOrderEnabled: Boolean(input.pre_order_enabled),
     preOrderPrice: prePrice,
     preOrderExpectedDate: input.pre_order_expected_date || '',
@@ -2212,6 +2556,9 @@ export async function adminSaveProduct(
     preOrderBookedQty: Number(input.existingBookedQty || 0),
     updatedAt: serverTimestamp(),
   };
+  if (input.category_id && input.category_id.trim()) {
+    prodData.categoryId = input.category_id.trim();
+  }
 
   if (isNew) {
     batch.set(doc(db, 'products', prodId), { ...prodData, createdAt: serverTimestamp() });
@@ -2219,47 +2566,35 @@ export async function adminSaveProduct(
     batch.update(doc(db, 'products', prodId), prodData);
   }
 
-  // 2. Admin-only cost record
-  batch.set(doc(db, 'productCosts', prodId), {
-    productId: prodId,
-    purchaseCost,
-    updatedAt: serverTimestamp(),
-  });
-
-  // 3. STRICTLY PRICE-FREE Shopkeeper mirror
-  batch.set(doc(db, 'shopkeeperProducts', prodId), {
+  // 2. STRICTLY PRICE-FREE Shopkeeper mirror (kept for admin backup/consistency)
+  const skData: Record<string, unknown> = {
     id: prodId,
-    productCode: code.slice(0, 32),
-    productName: input.product_name.trim().slice(0, 140),
-    categoryId: input.category_id,
-    description: input.description.trim().slice(0, 2000),
+    productCode: rawCode,
+    productName: name,
+    description: (input.description || '').trim().slice(0, 2000),
     imageUrl: cleanImg,
-    unit: input.unit,
+    unit: derivedUnit,
+    sellingUnitQty: unitQty,
+    sellingUnitMeasurement: unitMeasurement,
     stockQuantity: stock,
     availability: avail,
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (input.category_id && input.category_id.trim()) {
+    skData.categoryId = input.category_id.trim();
+  }
+  batch.set(doc(db, 'shopkeeperProducts', prodId), skData, { merge: true });
 
-  // Create default variant on new product so customers can add to cart immediately
+  // 3. Keep default variant synced so cart/checkout immediately reflect selling unit, price, image & stock
   if (isNew) {
     const varCode = await nextSequenceNumber('variant');
     const varId = `var-${varCode}`;
-    const defaultPack =
-      input.unit === 'KG'
-        ? '1 kg'
-        : input.unit === 'Gram'
-        ? '250 g'
-        : input.unit === 'Bunch'
-        ? '1 Bunch'
-        : input.unit === 'Packet'
-        ? '1 Packet'
-        : '1 Piece';
     batch.set(doc(db, 'productVariants', varId), {
       id: varId,
       variantCode: varCode,
       productId: prodId,
-      packSize: defaultPack,
-      unit: input.unit,
+      packSize: packLabel,
+      unit: derivedUnit,
       price,
       preOrderPrice: prePrice,
       stockQuantity: stock,
@@ -2273,13 +2608,45 @@ export async function adminSaveProduct(
       id: varId,
       variantCode: varCode,
       productId: prodId,
-      packSize: defaultPack,
-      unit: input.unit,
+      packSize: packLabel,
+      unit: derivedUnit,
       stockQuantity: stock,
       availability: avail,
       imageUrl: cleanImg,
       updatedAt: serverTimestamp(),
     });
+  } else {
+    const existingVars = await getDocs(
+      query(collection(db, 'productVariants'), where('productId', '==', prodId), limit(10))
+    );
+    if (existingVars.docs.length === 1) {
+      const vDoc = existingVars.docs[0];
+      batch.update(vDoc.ref, {
+        packSize: packLabel,
+        unit: derivedUnit,
+        price,
+        stockQuantity: stock,
+        availability: avail,
+        imageUrl: cleanImg,
+        imagePublicId: cleanPublicId,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(
+        doc(db, 'shopkeeperVariants', vDoc.id),
+        {
+          id: vDoc.id,
+          variantCode: Number(vDoc.data().variantCode || 101),
+          productId: prodId,
+          packSize: packLabel,
+          unit: derivedUnit,
+          stockQuantity: stock,
+          availability: avail,
+          imageUrl: cleanImg,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
   }
 
   await batch.commit();
@@ -2429,13 +2796,25 @@ export async function adminAdjustInventory(input: {
   mode: 'add' | 'deduct' | 'set';
   quantity: number;
   note: string;
+  reason?: string;
 }): Promise<void> {
-  const delta = Math.max(0, Math.floor(input.quantity));
-  const prev = input.product.stock_quantity;
+  const delta = Math.max(0, Math.floor(Number(input.quantity)));
+  if (!Number.isFinite(delta)) throw new Error('Quantity must be a valid whole number.');
+  const prev = Math.max(0, Math.floor(input.product.stock_quantity));
+  if (input.mode === 'deduct' && delta > prev) {
+    throw new Error(`Cannot reduce stock by ${delta} packets. Only ${prev} available.`);
+  }
   const next =
-    input.mode === 'add' ? prev + delta : input.mode === 'deduct' ? Math.max(0, prev - delta) : delta;
+    input.mode === 'add' ? prev + delta : input.mode === 'deduct' ? prev - delta : delta;
   const nextAvail =
     input.product.availability === 'disabled' ? 'disabled' : next > 0 ? 'available' : 'out_of_stock';
+  const reasonText =
+    (input.reason || input.note || '').trim().slice(0, 200) ||
+    (input.mode === 'add' ? 'Stock added by Admin' : input.mode === 'deduct' ? 'Stock reduced by Admin' : 'Stock set by Admin');
+
+  const varsSnap = await getDocs(
+    query(collection(db, 'productVariants'), where('productId', '==', input.product.id), limit(10))
+  );
 
   const batch = writeBatch(db);
   batch.update(doc(db, 'products', input.product.id), {
@@ -2443,24 +2822,44 @@ export async function adminAdjustInventory(input: {
     availability: nextAvail,
     updatedAt: serverTimestamp(),
   });
-  batch.update(doc(db, 'shopkeeperProducts', input.product.id), {
-    stockQuantity: next,
-    availability: nextAvail,
-    updatedAt: serverTimestamp(),
-  });
+  batch.set(
+    doc(db, 'shopkeeperProducts', input.product.id),
+    {
+      stockQuantity: next,
+      availability: nextAvail,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  if (varsSnap.docs.length === 1) {
+    const vDoc = varsSnap.docs[0];
+    batch.update(vDoc.ref, {
+      stockQuantity: next,
+      availability: nextAvail,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(
+      doc(db, 'shopkeeperVariants', vDoc.id),
+      { stockQuantity: next, availability: nextAvail, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+  }
   const logId = makeDocId('log');
   batch.set(doc(db, 'inventoryLogs', logId), {
     id: logId,
     productId: input.product.id,
-    productName: input.product.product_name,
+    productCode: input.product.product_code.slice(0, 32),
+    productName: input.product.product_name.slice(0, 140),
     changeType:
       input.mode === 'add' ? 'manual_add' : input.mode === 'deduct' ? 'manual_deduct' : 'manual_set',
     quantityChanged: next - prev,
     previousQuantity: prev,
     newQuantity: next,
-    referenceId: input.product.product_code,
-    note: input.note.trim().slice(0, 500) || `Admin ${input.mode}`,
+    referenceId: input.product.product_code.slice(0, 64),
+    reason: reasonText,
+    note: input.note.trim().slice(0, 500) || reasonText,
     actorUid: input.actorUid,
+    actorRole: 'admin',
     createdAt: serverTimestamp(),
   });
   await batch.commit();
@@ -2742,10 +3141,9 @@ export async function adminUpdateOrder(
   updates: {
     order_status?: NormalOrderStatus;
     payment_status?: PaymentStatus;
-    action?: 'cancel' | 'refund';
+    action?: 'cancel' | 'refund' | 'mark_collected';
   }
 ): Promise<void> {
-  const batch = writeBatch(db);
   const nextOrderStatus: NormalOrderStatus =
     updates.action === 'cancel'
       ? 'Cancelled'
@@ -2753,14 +3151,21 @@ export async function adminUpdateOrder(
   const nextPaymentStatus: PaymentStatus =
     updates.action === 'refund'
       ? 'Refunded'
+      : updates.action === 'mark_collected'
+      ? 'Collected'
       : updates.payment_status ?? order.payment_status;
   const verified =
     nextPaymentStatus === 'Refunded'
       ? false
-      : ['Paid', 'Approved', 'Successful'].includes(nextPaymentStatus) || order.payment_verified;
+      : updates.action === 'mark_collected'
+      ? true
+      : ['Paid', 'Approved', 'Successful', 'Collected'].includes(nextPaymentStatus) || order.payment_verified;
 
   const statusChanged = nextOrderStatus !== order.order_status;
-  const statusAudit = statusChanged
+  const isCancelling = nextOrderStatus === 'Cancelled';
+  const isDelivering = nextOrderStatus === 'Delivered';
+
+  const statusAudit: Record<string, unknown> = statusChanged
     ? {
         statusUpdatedAt: serverTimestamp(),
         statusUpdatedByUid: admin.id,
@@ -2768,16 +3173,10 @@ export async function adminUpdateOrder(
         statusUpdatedByName: admin.full_name.slice(0, 120),
       }
     : {};
+  if (isDelivering && statusChanged) {
+    statusAudit.deliveredAt = serverTimestamp();
+  }
 
-  batch.update(doc(db, 'orders', order.id), {
-    orderStatus: nextOrderStatus,
-    paymentStatus: nextPaymentStatus,
-    paymentVerified: verified,
-    ...statusAudit,
-    updatedAt: serverTimestamp(),
-  });
-
-  // Push or sync strictly price-free shopkeeper mirror when Confirmed / active fulfillment or Cancelled
   const syncShopkeeper = [
     'Confirmed',
     'Processing',
@@ -2790,73 +3189,182 @@ export async function adminUpdateOrder(
     'Cancelled',
   ].includes(nextOrderStatus);
 
-  if (syncShopkeeper) {
+  await runTransaction(db, async (tx) => {
+    // 1. ALL READS FIRST
+    const orderRef = doc(db, 'orders', order.id);
+    const ordSnap = await tx.get(orderRef);
+    if (!ordSnap.exists()) throw new Error('Order not found.');
+    const od = ordSnap.data() as Record<string, unknown>;
+
     const skRef = doc(db, 'shopkeeperOrders', order.id);
-    const skSnap = await getDoc(skRef);
-    if (skSnap.exists()) {
-      batch.update(skRef, {
-        orderStatus: nextOrderStatus,
-        ...statusAudit,
-        updatedAt: serverTimestamp(),
-      });
-    } else if (nextOrderStatus !== 'Cancelled') {
-      batch.set(skRef, {
-        id: order.id,
-        orderId: order.order_id,
-        customerId: order.customer_id,
-        customerName: order.customer_name,
-        customerMobile: order.customer_mobile || '',
-        deliveryInstructions: order.delivery_instructions || '',
-        items: order.items.map((it) => ({
-          productId: it.product_id,
-          variantCode: it.variant_code || 0,
-          productName: it.product_name,
-          packSize: it.pack_size || '',
-          unit: it.unit,
-          quantity: it.quantity,
-        })),
-        orderStatus: nextOrderStatus,
-        processedByShopkeeperId: order.processed_by_shopkeeper_id || null,
-        statusUpdatedAt: serverTimestamp(),
-        statusUpdatedByUid: admin.id,
-        statusUpdatedByRole: 'admin',
-        statusUpdatedByName: admin.full_name.slice(0, 120),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+    const skSnap = syncShopkeeper ? await tx.get(skRef) : null;
+
+    const shouldRestoreStock =
+      isCancelling && od.stockDeducted === true && od.stockRestored !== true;
+
+    const prodTotals = new Map<string, number>();
+    const varTotals = new Map<string, number>();
+    const prodSnaps = new Map<string, Awaited<ReturnType<typeof tx.get>>>();
+    const varSnaps = new Map<string, Awaited<ReturnType<typeof tx.get>>>();
+
+    if (shouldRestoreStock) {
+      const rawItems = Array.isArray(od.items) ? (od.items as Record<string, unknown>[]) : [];
+      for (const it of rawItems) {
+        const pid = String(it.productId || '');
+        const vid = it.variantId ? String(it.variantId) : '';
+        const qty = Math.max(0, Math.floor(Number(it.quantity || 0)));
+        if (pid && qty > 0) prodTotals.set(pid, (prodTotals.get(pid) || 0) + qty);
+        if (vid && qty > 0) varTotals.set(vid, (varTotals.get(vid) || 0) + qty);
+      }
+      for (const pid of prodTotals.keys()) {
+        prodSnaps.set(pid, await tx.get(doc(db, 'products', pid)));
+      }
+      for (const vid of varTotals.keys()) {
+        varSnaps.set(vid, await tx.get(doc(db, 'productVariants', vid)));
+      }
+    }
+
+    // 2. WRITES
+    const orderPatch: Record<string, unknown> = {
+      orderStatus: nextOrderStatus,
+      paymentStatus: nextPaymentStatus,
+      paymentVerified: verified,
+      ...statusAudit,
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.action === 'mark_collected') {
+      orderPatch.collectedAt = serverTimestamp();
+    }
+    if (shouldRestoreStock) {
+      orderPatch.stockRestored = true;
+    }
+    tx.update(orderRef, orderPatch);
+
+    if (shouldRestoreStock) {
+      for (const [pid, qtyRestore] of prodTotals.entries()) {
+        const snap = prodSnaps.get(pid);
+        if (!snap || !snap.exists()) continue;
+        const pd = snap.data() as Record<string, unknown>;
+        const prevQty = Math.max(0, Math.floor(Number(pd.stockQuantity || 0)));
+        const nextQty = prevQty + qtyRestore;
+        const nextAvail = pd.availability === 'disabled' ? 'disabled' : 'available';
+        tx.update(doc(db, 'products', pid), {
+          stockQuantity: nextQty,
+          availability: nextAvail,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(
+          doc(db, 'shopkeeperProducts', pid),
+          { stockQuantity: nextQty, availability: nextAvail, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        const logId = makeDocId('log');
+        tx.set(doc(db, 'inventoryLogs', logId), {
+          id: logId,
+          productId: pid,
+          productCode: String(pd.productCode || '').slice(0, 32),
+          productName: String(pd.productName || '').slice(0, 140),
+          changeType: 'order_restock',
+          quantityChanged: qtyRestore,
+          previousQuantity: prevQty,
+          newQuantity: nextQty,
+          referenceId: order.order_id,
+          reason: `Order cancelled (${order.order_id}) — stock restored`,
+          note: `Restored ${qtyRestore} packet${qtyRestore === 1 ? '' : 's'} after cancellation`,
+          actorUid: admin.id,
+          actorRole: 'admin',
+          createdAt: serverTimestamp(),
+        });
+      }
+      for (const [vid, qtyRestore] of varTotals.entries()) {
+        const snap = varSnaps.get(vid);
+        if (!snap || !snap.exists()) continue;
+        const vd = snap.data() as Record<string, unknown>;
+        const prevQty = Math.max(0, Math.floor(Number(vd.stockQuantity || 0)));
+        const nextQty = prevQty + qtyRestore;
+        const nextAvail = vd.availability === 'disabled' ? 'disabled' : 'available';
+        tx.update(doc(db, 'productVariants', vid), {
+          stockQuantity: nextQty,
+          availability: nextAvail,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    if (syncShopkeeper && skSnap) {
+      if (skSnap.exists()) {
+        tx.update(skRef, {
+          orderStatus: nextOrderStatus,
+          ...statusAudit,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (nextOrderStatus !== 'Cancelled') {
+        tx.set(skRef, {
+          id: order.id,
+          orderId: order.order_id,
+          customerId: order.customer_id,
+          customerName: order.customer_name,
+          customerMobile: order.customer_mobile || '',
+          deliveryAddress: order.delivery_address || '',
+          deliveryInstructions: order.delivery_instructions || '',
+          items: order.items.map((it) => ({
+            productId: it.product_id,
+            variantCode: it.variant_code || 0,
+            productName: it.product_name,
+            packSize: it.pack_size || '',
+            unit: it.unit,
+            quantity: it.quantity,
+          })),
+          orderStatus: nextOrderStatus,
+          processedByShopkeeperId: order.processed_by_shopkeeper_id || null,
+          statusUpdatedAt: serverTimestamp(),
+          statusUpdatedByUid: admin.id,
+          statusUpdatedByRole: 'admin',
+          statusUpdatedByName: admin.full_name.slice(0, 120),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    if (statusChanged) {
+      const histId = makeDocId('osh');
+      tx.set(doc(db, 'orderStatusHistory', histId), {
+        id: histId,
+        orderInternalId: order.id,
+        orderRef: order.order_id || order.id,
+        orderKind: 'normal',
+        previousStatus: order.order_status,
+        newStatus: nextOrderStatus,
+        updatedByUid: admin.id,
+        updatedByRole: 'admin',
+        updatedByName: admin.full_name.slice(0, 120),
+        timestamp: serverTimestamp(),
       });
     }
-  }
 
-  if (statusChanged) {
-    appendOrderStatusHistory(batch, {
-      orderInternalId: order.id,
-      orderRef: order.order_id || order.id,
-      orderKind: 'normal',
-      previousStatus: order.order_status,
-      newStatus: nextOrderStatus,
-      actor: admin,
-      role: 'admin',
-    });
-  }
-
-  if (nextPaymentStatus !== order.payment_status) {
-    const txId = makeDocId('tx');
-    batch.set(doc(db, 'paymentTransactions', txId), {
-      id: txId,
-      paymentId: order.payment_proof_id || order.id,
-      orderId: order.order_id,
-      eventType: updates.action === 'refund' ? 'admin_refund' : 'admin_status_update',
-      previousStatus: order.payment_status,
-      newStatus: nextPaymentStatus,
-      gatewayEventId: '',
-      actorUid: admin.id,
-      actorRole: 'admin',
-      note: `${updates.action ? `${updates.action.toUpperCase()} by` : 'Updated by'} ${admin.full_name}`,
-      timestamp: serverTimestamp(),
-    });
-  }
-
-  await batch.commit();
+    if (nextPaymentStatus !== order.payment_status) {
+      const txId = makeDocId('tx');
+      tx.set(doc(db, 'paymentTransactions', txId), {
+        id: txId,
+        paymentId: order.payment_proof_id || order.id,
+        orderId: order.order_id,
+        eventType:
+          updates.action === 'refund'
+            ? 'admin_refund'
+            : updates.action === 'mark_collected'
+            ? 'admin_payment_collected'
+            : 'admin_status_update',
+        previousStatus: order.payment_status,
+        newStatus: nextPaymentStatus,
+        gatewayEventId: '',
+        actorUid: admin.id,
+        actorRole: 'admin',
+        note: `${updates.action ? `${updates.action.toUpperCase()} by` : 'Updated by'} ${admin.full_name}`,
+        timestamp: serverTimestamp(),
+      });
+    }
+  });
 }
 
 export async function adminUpdatePreOrder(

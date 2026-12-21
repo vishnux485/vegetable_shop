@@ -8,10 +8,9 @@ import {
   ClipboardList,
   CreditCard,
   Download,
-  Eye,
   FolderKanban,
   History,
-  Layers,
+  IndianRupee,
   LayoutDashboard,
   Leaf,
   LogOut,
@@ -21,14 +20,12 @@ import {
   Printer,
   QrCode,
   Settings,
-  ShieldCheck,
   ShoppingBasket,
   Store,
   Trash2,
   Upload,
   Users,
   X,
-  XCircle,
 } from 'lucide-react';
 import {
   Bar,
@@ -39,17 +36,23 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { downloadCsv, formatDate, formatDateTime, formatINR } from '../lib/api';
+import {
+  downloadCsv,
+  formatDate,
+  formatDateTime,
+  formatINR,
+  formatSellingUnit,
+  getIstDateKey,
+  getTodayIstDateKey,
+} from '../lib/api';
 import {
   adminAdjustInventory,
-  adminApprovePaymentAndConfirmOrder,
   adminCreateShopkeeperAccount,
   adminCreateVariant,
   adminDeleteCategory,
   adminDeleteProduct,
   adminDeleteVariant,
   adminImportLegacyBackupJson,
-  adminRejectPayment,
   adminSaveCategory,
   adminSaveProduct,
   adminSaveStoreSettings,
@@ -68,9 +71,9 @@ import {
   uploadImageToCloudinary,
 } from '../lib/cloudinaryUpload';
 import { NotificationCenter } from './NotificationCenter';
-import { PaymentProofViewerModal } from './PaymentProofViewerModal';
 import { StatusText } from './StatusText';
 import { VegetableVisual } from './VegetableVisual';
+import { isManualUpiMethod } from '../types';
 import type {
   AuthSessionUser,
   Category,
@@ -82,20 +85,19 @@ import type {
   OrderStatusHistoryEntry,
   PaymentRecord,
   PaymentTransactionRecord,
-  PaymentVerificationSubmission,
   PreOrder,
   Product,
   ProductVariant,
   SellingUnit,
+  SellingUnitMeasurement,
   ShopkeeperRecord,
   StoreSettings,
 } from '../types';
 
 type AdminTab =
   | 'dashboard'
-  | 'verifications'
+  | 'daily_revenue'
   | 'products'
-  | 'categories'
   | 'inventory'
   | 'orders'
   | 'preorders'
@@ -104,6 +106,7 @@ type AdminTab =
   | 'payments'
   | 'payment_settings'
   | 'reports'
+  | 'categories'
   | 'settings';
 
 interface AdminDashboardData {
@@ -115,14 +118,12 @@ interface AdminDashboardData {
     total_normal_orders: number;
     total_pre_orders: number;
     total_revenue: number;
-    total_cost: number;
-    total_profit: number;
     normal_revenue: number;
     preorder_revenue: number;
     available_stock: number;
     pending_orders: number;
     completed_orders: number;
-    pending_verifications: number;
+    unverified_upi_count: number;
     cod_pending: number;
     pending_payments: number;
     failed_payments: number;
@@ -182,12 +183,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   });
   const [savedUpiPublicId, setSavedUpiPublicId] = useState<string>('');
   const [stagedQrPublicIds, setStagedQrPublicIds] = useState<string[]>([]);
-  const [allVerifications, setAllVerifications] = useState<PaymentVerificationSubmission[]>([]);
-  const [verificationFilter, setVerificationFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('pending');
-  const [rejectTarget, setRejectTarget] = useState<PaymentVerificationSubmission | null>(null);
-  const [rejectReason, setRejectReason] = useState('');
-  const [verifyBusyId, setVerifyBusyId] = useState<string | null>(null);
-  const [viewingProof, setViewingProof] = useState<{ id: string; title: string; utr?: string } | null>(null);
   const [reportData, setReportData] = useState<{
     product_sales: { product_name: string; unit: string; normal_qty: number; preorder_qty: number; revenue: number; cost: number; profit: number }[];
   } | null>(null);
@@ -205,10 +200,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   const [migrationBusy, setMigrationBusy] = useState(false);
   const [migrationResult, setMigrationResult] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [orderBusyId, setOrderBusyId] = useState<string | null>(null);
 
   // Filters & search
   const [prodSearch, setProdSearch] = useState('');
-  const [prodCatFilter, setProdCatFilter] = useState('all');
+  const [stockSearch, setStockSearch] = useState('');
+  const [stockFilter, setStockFilter] = useState<'all' | 'available' | 'low' | 'out'>('all');
+  const [thresholdDraft, setThresholdDraft] = useState<number>(15);
+  const [selectedIstDate, setSelectedIstDate] = useState<string>(() => getTodayIstDateKey());
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState('all');
   const [preOrderSubTab, setPreOrderSubTab] = useState<'bookings' | 'products'>('bookings');
@@ -301,10 +300,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
       setPaymentTransactions(snap.paymentTransactions);
       setSettings(snap.settings);
       setSettingsDraft(snap.settings);
+      setThresholdDraft(snap.settings.low_stock_threshold ?? 15);
       setUpiSettingsDraft(snap.upiSettings);
       setSavedUpiPublicId(snap.upiSettings.qr_public_id || '');
       setStagedQrPublicIds([]);
-      setAllVerifications(snap.verifications);
       setReportData({ product_sales: snap.productSales });
 
       const customerRows: AdminCustomerRow[] = snap.customers.map((c) => ({
@@ -314,51 +313,65 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
       }));
       setCustomers(customerRows);
 
-      const threshold = snap.settings.low_stock_threshold ?? 15;
-      const verifiedOrders = snap.orders.filter((o) => o.payment_verified);
-      const verifiedPre = snap.preOrders.filter((p) => p.payment_verified);
-      const normalRevenue = verifiedOrders.reduce((s, o) => s + o.total_amount, 0);
-      const preorderRevenue = verifiedPre.reduce((s, p) => s + p.total_amount, 0);
-      const totalCost = snap.productSales.reduce((s, r) => s + r.cost, 0);
+      const thresholdVal = snap.settings.low_stock_threshold ?? 15;
+      const isCollected = (status: string, verified: boolean) =>
+        verified && ['Paid', 'Approved', 'Successful', 'Collected'].includes(status);
+      const collectedOrders = snap.orders.filter(
+        (o) => o.order_status !== 'Cancelled' && isCollected(o.payment_status, o.payment_verified)
+      );
+      const collectedPre = snap.preOrders.filter(
+        (p) => p.pre_order_status !== 'Cancelled' && isCollected(p.payment_status, p.payment_verified)
+      );
+      const normalRevenue = collectedOrders.reduce((s, o) => s + o.total_amount, 0);
+      const preorderRevenue = collectedPre.reduce((s, p) => s + p.total_amount, 0);
       const totalRevenue = normalRevenue + preorderRevenue;
 
-      // Daily sales (last 7 days)
+      // Daily collected revenue (last 7 days, Asia/Kolkata)
       const dailyMap = new Map<string, { date: string; normal: number; preorder: number }>();
       for (let i = 6; i >= 0; i--) {
-        const dt = new Date();
-        dt.setDate(dt.getDate() - i);
-        const key = dt.toISOString().slice(0, 10);
+        const dt = new Date(Date.now() - i * 86400000);
+        const key = getIstDateKey(dt);
         dailyMap.set(key, {
-          date: dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
+          date: dt.toLocaleDateString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            day: '2-digit',
+            month: 'short',
+          }),
           normal: 0,
           preorder: 0,
         });
       }
-      verifiedOrders.forEach((o) => {
-        const key = (o.created_at || '').slice(0, 10);
+      collectedOrders.forEach((o) => {
+        const key = getIstDateKey(o.collected_at || o.approved_at || o.created_at);
         const entry = dailyMap.get(key);
         if (entry) entry.normal += o.total_amount;
       });
-      verifiedPre.forEach((p) => {
-        const key = (p.created_at || '').slice(0, 10);
+      collectedPre.forEach((p) => {
+        const key = getIstDateKey(p.approved_at || p.created_at);
         const entry = dailyMap.get(key);
         if (entry) entry.preorder += p.total_amount;
       });
 
-      // Monthly sales
+      // Monthly sales (collected only, IST)
       const monthlyMap = new Map<string, { month: string; normal: number; preorder: number }>();
       const addMonth = (iso: string, amount: number, isPre: boolean) => {
         if (!iso) return;
-        const m = iso.slice(0, 7);
+        const m = getIstDateKey(iso).slice(0, 7);
+        if (!m) return;
         const entry = monthlyMap.get(m) || { month: m, normal: 0, preorder: 0 };
         if (isPre) entry.preorder += amount;
         else entry.normal += amount;
         monthlyMap.set(m, entry);
       };
-      verifiedOrders.forEach((o) => addMonth(o.created_at, o.total_amount, false));
-      verifiedPre.forEach((p) => addMonth(p.created_at, p.total_amount, true));
+      collectedOrders.forEach((o) => addMonth(o.collected_at || o.approved_at || o.created_at, o.total_amount, false));
+      collectedPre.forEach((p) => addMonth(p.approved_at || p.created_at, p.total_amount, true));
 
-      const pendingVerif = snap.verifications.filter((v) => v.status === 'Verification Pending').length;
+      const unverifiedUpiCount = snap.orders.filter(
+        (o) =>
+          o.order_status !== 'Cancelled' &&
+          isManualUpiMethod(o.payment_method) &&
+          !o.payment_verified
+      ).length;
       const pendingOrders = snap.orders.filter(
         (o) => !['Completed', 'Delivered', 'Cancelled'].includes(o.order_status)
       ).length;
@@ -375,19 +388,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
           total_normal_orders: snap.orders.length,
           total_pre_orders: snap.preOrders.length,
           total_revenue: Math.round(totalRevenue * 100) / 100,
-          total_cost: Math.round(totalCost * 100) / 100,
-          total_profit: Math.round((totalRevenue - totalCost) * 100) / 100,
           normal_revenue: Math.round(normalRevenue * 100) / 100,
           preorder_revenue: Math.round(preorderRevenue * 100) / 100,
           available_stock: snap.products.reduce((s, p) => s + p.stock_quantity, 0),
           pending_orders: pendingOrders,
           completed_orders: completedOrders,
-          pending_verifications: pendingVerif,
+          unverified_upi_count: unverifiedUpiCount,
           cod_pending: snap.orders.filter(
             (o) => o.payment_method === 'cod' && !o.payment_verified && o.order_status !== 'Cancelled'
           ).length,
           pending_payments: snap.payments.filter((p) =>
-            ['Pending', 'Awaiting Payment', 'Verification Pending'].includes(p.payment_status)
+            ['Pending', 'Awaiting Payment', 'Verification Pending', 'UTR Submitted / Unverified'].includes(p.payment_status)
           ).length,
           failed_payments: snap.payments.filter((p) =>
             ['Failed', 'Rejected'].includes(p.payment_status)
@@ -398,7 +409,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         monthly_sales: Array.from(monthlyMap.values()).sort((a, b) => b.month.localeCompare(a.month)),
         recent_orders: snap.orders.slice(0, 6),
         recent_preorders: snap.preOrders.slice(0, 6),
-        low_stock_products: snap.products.filter((p) => p.stock_quantity <= threshold),
+        low_stock_products: snap.products.filter((p) => p.stock_quantity <= thresholdVal),
         popular_vegetables: snap.productSales
           .slice(0, 6)
           .map((r) => ({ name: r.product_name, sold: r.normal_qty + r.preorder_qty, revenue: r.revenue })),
@@ -409,27 +420,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
       setLoading(false);
     }
   }, [showToast]);
-
-  const verificationCounts = useMemo(
-    () => ({
-      all: allVerifications.length,
-      pending: allVerifications.filter((v) => v.status === 'Verification Pending').length,
-      approved: allVerifications.filter((v) => v.status === 'Approved').length,
-      rejected: allVerifications.filter((v) => v.status === 'Rejected').length,
-    }),
-    [allVerifications]
-  );
-
-  const verifications = useMemo(() => {
-    if (verificationFilter === 'all') return allVerifications;
-    if (verificationFilter === 'pending') {
-      return allVerifications.filter((v) => v.status === 'Verification Pending');
-    }
-    if (verificationFilter === 'approved') {
-      return allVerifications.filter((v) => v.status === 'Approved');
-    }
-    return allVerifications.filter((v) => v.status === 'Rejected');
-  }, [allVerifications, verificationFilter]);
 
   useEffect(() => {
     loadAll();
@@ -496,16 +486,180 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     return orderHistory.filter((h) => h.order_internal_id === historyTarget.id);
   }, [orderHistory, historyTarget]);
 
-  const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c.category_name])), [categories]);
+  const threshold = settings?.low_stock_threshold ?? 15;
+
+  const isPaymentCollectedOrder = (o: Order) =>
+    o.payment_verified && ['Paid', 'Approved', 'Successful', 'Collected'].includes(o.payment_status);
+
+  // IST Daily Revenue Summary computed strictly from live Firestore orders (no hardcoded data)
+  const istRevenueByDate = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        dateKey: string;
+        orders: Order[];
+        totalOrders: number;
+        deliveredCount: number;
+        pendingCount: number;
+        cancelledCount: number;
+        totalSales: number;
+        collectedRevenue: number;
+        unverifiedUpiAmount: number;
+        unverifiedUpiCount: number;
+        codPendingAmount: number;
+        codPendingCount: number;
+        upiSalesTotal: number;
+        codSalesTotal: number;
+      }
+    >();
+
+    const ensureBucket = (key: string) => {
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = {
+          dateKey: key,
+          orders: [],
+          totalOrders: 0,
+          deliveredCount: 0,
+          pendingCount: 0,
+          cancelledCount: 0,
+          totalSales: 0,
+          collectedRevenue: 0,
+          unverifiedUpiAmount: 0,
+          unverifiedUpiCount: 0,
+          codPendingAmount: 0,
+          codPendingCount: 0,
+          upiSalesTotal: 0,
+          codSalesTotal: 0,
+        };
+        map.set(key, bucket);
+      }
+      return bucket;
+    };
+
+    const seenIds = new Set<string>();
+    orders.forEach((o) => {
+      if (seenIds.has(o.id)) return;
+      seenIds.add(o.id);
+      const placedKey = getIstDateKey(o.created_at);
+      if (placedKey) {
+        const b = ensureBucket(placedKey);
+        b.orders.push(o);
+        b.totalOrders += 1;
+        if (o.order_status === 'Cancelled') {
+          b.cancelledCount += 1;
+        } else {
+          b.totalSales += o.total_amount;
+          if (o.order_status === 'Delivered' || o.order_status === 'Completed') {
+            b.deliveredCount += 1;
+          } else {
+            b.pendingCount += 1;
+          }
+          if (isManualUpiMethod(o.payment_method)) {
+            b.upiSalesTotal += o.total_amount;
+            if (!isPaymentCollectedOrder(o)) {
+              b.unverifiedUpiAmount += o.total_amount;
+              b.unverifiedUpiCount += 1;
+            }
+          } else if (o.payment_method === 'cod') {
+            b.codSalesTotal += o.total_amount;
+            if (!isPaymentCollectedOrder(o)) {
+              b.codPendingAmount += o.total_amount;
+              b.codPendingCount += 1;
+            }
+          }
+        }
+      }
+
+      if (o.order_status !== 'Cancelled' && isPaymentCollectedOrder(o)) {
+        const collectedKey = getIstDateKey(o.collected_at || o.approved_at || o.created_at);
+        if (collectedKey) {
+          ensureBucket(collectedKey).collectedRevenue += o.total_amount;
+        }
+      }
+    });
+
+    return map;
+  }, [orders]);
+
+  const selectedDaySummary = useMemo(() => {
+    const empty = {
+      dateKey: selectedIstDate,
+      orders: [] as Order[],
+      totalOrders: 0,
+      deliveredCount: 0,
+      pendingCount: 0,
+      cancelledCount: 0,
+      totalSales: 0,
+      collectedRevenue: 0,
+      unverifiedUpiAmount: 0,
+      unverifiedUpiCount: 0,
+      codPendingAmount: 0,
+      codPendingCount: 0,
+      upiSalesTotal: 0,
+      codSalesTotal: 0,
+    };
+    return istRevenueByDate.get(selectedIstDate) || empty;
+  }, [istRevenueByDate, selectedIstDate]);
+
+  const todayIstSummary = useMemo(() => {
+    const todayKey = getTodayIstDateKey();
+    return (
+      istRevenueByDate.get(todayKey) || {
+        dateKey: todayKey,
+        orders: [] as Order[],
+        totalOrders: 0,
+        deliveredCount: 0,
+        pendingCount: 0,
+        cancelledCount: 0,
+        totalSales: 0,
+        collectedRevenue: 0,
+        unverifiedUpiAmount: 0,
+        unverifiedUpiCount: 0,
+        codPendingAmount: 0,
+        codPendingCount: 0,
+        upiSalesTotal: 0,
+        codSalesTotal: 0,
+      }
+    );
+  }, [istRevenueByDate]);
+
+  const dailyRevenueHistory = useMemo(
+    () =>
+      Array.from(istRevenueByDate.values())
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey))
+        .slice(0, 30),
+    [istRevenueByDate]
+  );
 
   const filteredProducts = useMemo(() => {
     const q = prodSearch.trim().toLowerCase();
     return products.filter((p) => {
-      if (prodCatFilter !== 'all' && p.category_id !== prodCatFilter) return false;
       if (q && !p.product_name.toLowerCase().includes(q) && !p.product_code.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [products, prodSearch, prodCatFilter]);
+  }, [products, prodSearch]);
+
+  const stockMetrics = useMemo(() => {
+    const totalProducts = products.length;
+    const totalPackets = products.reduce((s, p) => s + Math.max(0, p.stock_quantity), 0);
+    const outOfStock = products.filter((p) => p.stock_quantity === 0).length;
+    const lowStock = products.filter((p) => p.stock_quantity > 0 && p.stock_quantity <= threshold).length;
+    return { totalProducts, totalPackets, lowStock, outOfStock };
+  }, [products, threshold]);
+
+  const filteredStockProducts = useMemo(() => {
+    const q = stockSearch.trim().toLowerCase();
+    return products.filter((p) => {
+      if (q && !p.product_name.toLowerCase().includes(q) && !p.product_code.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (stockFilter === 'out') return p.stock_quantity === 0;
+      if (stockFilter === 'low') return p.stock_quantity > 0 && p.stock_quantity <= threshold;
+      if (stockFilter === 'available') return p.stock_quantity > threshold;
+      return true;
+    });
+  }, [products, stockSearch, stockFilter, threshold]);
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -523,7 +677,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     setProductUploadProgress(0);
     setOriginalProductPublicId(product.image_public_id || '');
     setStagedProductPublicIds([]);
-    setEditingProduct({ ...product });
+    const fallbackMeasurement: SellingUnitMeasurement =
+      product.selling_unit_measurement === 'gram' ||
+      product.selling_unit_measurement === 'kg'
+        ? product.selling_unit_measurement
+        : String(product.unit || '').toLowerCase() === 'gram'
+        ? 'gram'
+        : 'kg';
+    const fallbackQty =
+      product.selling_unit_qty && product.selling_unit_qty > 0
+        ? product.selling_unit_qty
+        : fallbackMeasurement === 'gram'
+        ? 500
+        : 1;
+    setEditingProduct({
+      ...product,
+      selling_unit_qty: fallbackQty,
+      selling_unit_measurement: fallbackMeasurement,
+    });
   };
 
   const closeProductEditor = async () => {
@@ -576,35 +747,56 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   const saveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct || productSaving || imageUploading) return;
-    if (!editingProduct.category_id && categories.length === 0) {
-      showToast('err', 'Create a category first before adding a product.');
+    const code = (editingProduct.product_code || '').trim().toUpperCase();
+    if (!code) {
+      showToast('err', 'Enter a unique Product ID (e.g. FH-001).');
       return;
     }
+    const unitQty = Number(editingProduct.selling_unit_qty);
+    if (!Number.isFinite(unitQty) || unitQty <= 0) {
+      showToast('err', 'Selling unit quantity must be greater than 0.');
+      return;
+    }
+    const stockVal = Number(editingProduct.stock_quantity);
+    if (!Number.isFinite(stockVal) || stockVal < 0 || !Number.isInteger(stockVal)) {
+      showToast('err', 'Available stock must be a whole number of packets (0 or greater).');
+      return;
+    }
+    const priceVal = Number(editingProduct.price);
+    if (!Number.isFinite(priceVal) || priceVal < 0) {
+      showToast('err', 'Selling price must be 0 or greater.');
+      return;
+    }
+
     setProductSaving(true);
     try {
-      const catId = editingProduct.category_id || categories[0]?.id || '';
+      const unitMeasurement: SellingUnitMeasurement =
+        editingProduct.selling_unit_measurement === 'gram' ? 'gram' : 'kg';
       const finalPublicId = editingProduct.image_url ? (editingProduct.image_public_id || '') : '';
       await adminSaveProduct(editingProduct.id || null, {
+        product_code: code,
         product_name: editingProduct.product_name || '',
-        category_id: catId,
+        category_id: editingProduct.category_id,
         image_url: editingProduct.image_url || '',
         image_public_id: finalPublicId,
-        description: editingProduct.description || '',
-        price: Number(editingProduct.price || 0),
-        purchase_cost: Number(editingProduct.purchase_cost || 0),
-        unit: editingProduct.unit || 'KG',
-        stock_quantity: Number(editingProduct.stock_quantity || 0),
-        availability: editingProduct.availability || 'available',
-        featured: Boolean(editingProduct.featured),
-        seasonal: Boolean(editingProduct.seasonal),
-        offer_label: editingProduct.offer_label || '',
-        pre_order_enabled: Boolean(editingProduct.pre_order_enabled),
-        pre_order_price: Number(editingProduct.pre_order_price ?? editingProduct.price ?? 0),
-        pre_order_expected_date: editingProduct.pre_order_expected_date || '',
-        pre_order_min_qty: Number(editingProduct.pre_order_min_qty || 1),
-        pre_order_max_qty: Number(editingProduct.pre_order_max_qty || 20),
-        pre_order_window_start: editingProduct.pre_order_window_start || '',
-        pre_order_window_end: editingProduct.pre_order_window_end || '',
+        description: editingProduct.description,
+        price: priceVal,
+        purchase_cost: editingProduct.purchase_cost,
+        selling_unit_qty: unitQty,
+        selling_unit_measurement: unitMeasurement,
+        unit: unitMeasurement === 'gram' ? 'Gram' : 'KG',
+        stock_quantity: stockVal,
+        availability: editingProduct.availability || (stockVal > 0 ? 'available' : 'out_of_stock'),
+        featured: editingProduct.featured,
+        seasonal: editingProduct.seasonal,
+        offer_label: editingProduct.offer_label,
+        pre_order_enabled: editingProduct.pre_order_enabled,
+        pre_order_price: editingProduct.pre_order_price,
+        pre_order_expected_date: editingProduct.pre_order_expected_date,
+        pre_order_min_qty: editingProduct.pre_order_min_qty,
+        pre_order_max_qty: editingProduct.pre_order_max_qty,
+        pre_order_window_start: editingProduct.pre_order_window_start,
+        pre_order_window_end: editingProduct.pre_order_window_end,
         existingCode: editingProduct.product_code,
         existingBookedQty: editingProduct.pre_order_booked_qty,
       });
@@ -620,7 +812,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         await Promise.allSettled(deletes.map((pid) => deleteCloudinaryImage(pid)));
       }
 
-      showToast('ok', editingProduct.id ? 'Product updated.' : 'New vegetable added.');
+      showToast('ok', editingProduct.id ? 'Product updated.' : 'New product added.');
       setEditingProduct(null);
       setOriginalProductPublicId('');
       setStagedProductPublicIds([]);
@@ -658,6 +850,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     try {
       const merged = { ...p, ...patch };
       await adminSaveProduct(p.id, {
+        product_code: merged.product_code,
         product_name: merged.product_name,
         category_id: merged.category_id,
         image_url: merged.image_url,
@@ -665,6 +858,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         description: merged.description,
         price: merged.price,
         purchase_cost: merged.purchase_cost,
+        selling_unit_qty: merged.selling_unit_qty ?? 1,
+        selling_unit_measurement: merged.selling_unit_measurement ?? (String(merged.unit).toLowerCase() === 'gram' ? 'gram' : 'kg'),
         unit: merged.unit,
         stock_quantity: merged.stock_quantity,
         availability: merged.availability,
@@ -872,6 +1067,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         mode: adjustMode,
         quantity: adjustQty,
         note: adjustNote,
+        reason: adjustNote,
       });
       showToast('ok', `Stock updated for ${adjustProd.product_name}.`);
       setAdjustProd(null);
@@ -882,20 +1078,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     }
   };
 
+  const saveLowStockThreshold = async () => {
+    const val = Math.max(1, Math.floor(Number(thresholdDraft)));
+    if (!Number.isFinite(val)) return;
+    try {
+      await adminSaveStoreSettings({ ...(settings || {}), low_stock_threshold: val });
+      showToast('ok', `Low-stock threshold updated to ${val} packets.`);
+      loadAll();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to update threshold.');
+    }
+  };
+
   const orderAction = async (
     order: Order,
-    updates: { order_status?: NormalOrderStatus; action?: 'cancel' | 'refund'; markCodPaid?: boolean }
+    updates: { order_status?: NormalOrderStatus; action?: 'cancel' | 'refund' | 'mark_collected'; markCodPaid?: boolean }
   ) => {
+    setOrderBusyId(order.id);
     try {
       await adminUpdateOrder(user, order, {
         order_status: updates.order_status,
-        payment_status: updates.markCodPaid ? 'Paid' : undefined,
-        action: updates.action,
+        payment_status: updates.markCodPaid ? 'Collected' : undefined,
+        action: updates.markCodPaid ? 'mark_collected' : updates.action,
       });
-      showToast('ok', 'Order updated.');
+      showToast(
+        'ok',
+        updates.action === 'mark_collected' || updates.markCodPaid
+          ? `Payment recorded as Collected for ${order.order_id}.`
+          : updates.action === 'cancel'
+          ? `Order ${order.order_id} cancelled and stock restored.`
+          : 'Order updated.'
+      );
       loadAll();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Order action failed.');
+    } finally {
+      setOrderBusyId(null);
     }
   };
 
@@ -1019,40 +1237,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     }
   };
 
-  const approvePayment = async (submission: PaymentVerificationSubmission) => {
-    setVerifyBusyId(submission.id);
-    try {
-      await adminApprovePaymentAndConfirmOrder(user, submission);
-      showToast('ok', `Order ${submission.order_ref} confirmed and sent to shopkeeper.`);
-      loadAll();
-    } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Could not confirm order.');
-    } finally {
-      setVerifyBusyId(null);
-    }
-  };
-
-  const submitRejectPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!rejectTarget) return;
-    if (!rejectReason.trim()) {
-      showToast('err', 'Enter a rejection reason for the customer.');
-      return;
-    }
-    setVerifyBusyId(rejectTarget.id);
-    try {
-      await adminRejectPayment(user, rejectTarget, rejectReason.trim());
-      showToast('ok', `Payment proof rejected for ${rejectTarget.order_ref}. Customer notified.`);
-      setRejectTarget(null);
-      setRejectReason('');
-      loadAll();
-    } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Could not reject payment.');
-    } finally {
-      setVerifyBusyId(null);
-    }
-  };
-
   const handleLegacyImport = async (file: File | undefined) => {
     if (!file) return;
     setMigrationBusy(true);
@@ -1111,15 +1295,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     count?: number;
   }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    {
-      id: 'verifications',
-      label: 'Payment Verification',
-      icon: ShieldCheck,
-      count: dashboard?.metrics.pending_verifications ?? verificationCounts.pending,
-    },
+    { id: 'daily_revenue', label: 'Daily Revenue', icon: IndianRupee },
     { id: 'products', label: 'Products', icon: ShoppingBasket },
-    { id: 'categories', label: 'Categories', icon: FolderKanban },
-    { id: 'inventory', label: 'Inventory', icon: Boxes },
+    { id: 'inventory', label: 'Stock Management', icon: Boxes },
     { id: 'orders', label: 'Normal Orders', icon: ClipboardList },
     { id: 'preorders', label: 'Pre-Order Mgmt', icon: CalendarDays },
     { id: 'customers', label: 'Customers', icon: Users },
@@ -1127,10 +1305,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     { id: 'payments', label: 'Payments', icon: CreditCard },
     { id: 'payment_settings', label: 'Payment Settings', icon: QrCode },
     { id: 'reports', label: 'Reports', icon: BarChart3 },
+    { id: 'categories', label: 'Categories', icon: FolderKanban },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
-
-  const threshold = settings?.low_stock_threshold ?? 15;
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
@@ -1226,35 +1403,64 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                 <h1 className="font-display text-2xl font-bold text-slate-900">Store Overview</h1>
                 <p className="text-sm text-slate-500">All figures are calculated live from current store records.</p>
               </div>
-              <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
+              <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
                 {[
-                  { label: 'Total Products', value: dashboard.metrics.total_products },
-                  { label: 'Categories', value: dashboard.metrics.total_categories },
-                  { label: 'Customers', value: dashboard.metrics.total_customers },
-                  { label: 'Shopkeepers', value: dashboard.metrics.total_shopkeepers },
-                  { label: 'Normal Orders', value: dashboard.metrics.total_normal_orders },
-                  { label: 'Pre-Orders', value: dashboard.metrics.total_pre_orders },
-                  { label: 'Total Revenue', value: formatINR(dashboard.metrics.total_revenue) },
-                  { label: 'Purchase Cost', value: formatINR(dashboard.metrics.total_cost) },
-                  { label: 'Est. Profit', value: formatINR(dashboard.metrics.total_profit) },
-                  { label: 'COD Pending', value: dashboard.metrics.cod_pending },
                   {
-                    label: 'Pending Verifications',
-                    value: dashboard.metrics.pending_verifications,
-                    onClick: () => setTab('verifications'),
+                    label: "Today's Total Sales (IST)",
+                    value: formatINR(todayIstSummary.totalSales),
+                    sub: `${todayIstSummary.totalOrders - todayIstSummary.cancelledCount} active orders`,
+                    onClick: () => setTab('daily_revenue'),
                   },
-                  { label: 'Completed Orders', value: dashboard.metrics.completed_orders },
+                  {
+                    label: "Today's Collected Revenue",
+                    value: formatINR(todayIstSummary.collectedRevenue),
+                    sub: 'Verified & received',
+                    onClick: () => setTab('daily_revenue'),
+                  },
+                  {
+                    label: 'Unverified UPI Payments',
+                    value: formatINR(todayIstSummary.unverifiedUpiAmount),
+                    sub: `${todayIstSummary.unverifiedUpiCount} UTR unverified`,
+                    onClick: () => setTab('daily_revenue'),
+                  },
+                  {
+                    label: 'Cash on Delivery (Pending)',
+                    value: formatINR(todayIstSummary.codPendingAmount),
+                    sub: `${todayIstSummary.codPendingCount} awaiting cash`,
+                    onClick: () => setTab('daily_revenue'),
+                  },
                 ].map((k) => (
-                  <div
+                  <button
+                    type="button"
                     key={k.label}
                     onClick={k.onClick}
-                    className={`rounded-xl border border-slate-200 bg-white p-4 ${
-                      k.onClick ? 'cursor-pointer transition-colors hover:border-emerald-600' : ''
-                    }`}
+                    className="rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-emerald-600"
                   >
                     <p className="text-xs text-slate-500">{k.label}</p>
                     <p className="mt-1.5 font-display text-2xl font-bold text-slate-900 tabular-nums">{k.value}</p>
-                  </div>
+                    <p className="mt-0.5 text-[11px] text-slate-400">{k.sub}</p>
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+                {[
+                  { label: 'Total Products', value: dashboard.metrics.total_products, onClick: () => setTab('products') },
+                  { label: 'Available Packets', value: dashboard.metrics.available_stock, onClick: () => setTab('inventory') },
+                  { label: 'Customers', value: dashboard.metrics.total_customers, onClick: () => setTab('customers') },
+                  { label: 'Normal Orders', value: dashboard.metrics.total_normal_orders, onClick: () => setTab('orders') },
+                  { label: 'Pending Orders', value: dashboard.metrics.pending_orders, onClick: () => setTab('orders') },
+                  { label: 'Delivered Orders', value: dashboard.metrics.completed_orders, onClick: () => setTab('orders') },
+                ].map((k) => (
+                  <button
+                    type="button"
+                    key={k.label}
+                    onClick={k.onClick}
+                    className="rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-emerald-600"
+                  >
+                    <p className="text-xs text-slate-500">{k.label}</p>
+                    <p className="mt-1 font-display text-xl font-bold text-slate-900 tabular-nums">{k.value}</p>
+                  </button>
                 ))}
               </div>
 
@@ -1348,197 +1554,245 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
             </div>
           )}
 
-          {/* PAYMENT VERIFICATION DASHBOARD */}
-          {tab === 'verifications' && (
-            <div className="space-y-5">
+          {/* DAILY REVENUE (ASIA/KOLKATA) */}
+          {tab === 'daily_revenue' && (
+            <div className="space-y-6">
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div>
-                  <h1 className="font-display text-2xl font-bold text-slate-900">Payment Verification</h1>
+                  <h1 className="font-display text-2xl font-bold text-slate-900">Daily Revenue</h1>
                   <p className="text-sm text-slate-500">
-                    Review Manual UPI UTR numbers and private confirmation screenshots before approving orders for preparation.
+                    All dates calculated in Asia/Kolkata (IST). Cancelled orders are excluded. Four totals are kept strictly separate.
                   </p>
                 </div>
-                <div className="flex flex-wrap gap-1 rounded-lg bg-slate-200/70 p-1">
-                  {([
-                    ['all', `All Payments (${verificationCounts.all})`],
-                    ['pending', `Pending Verification (${verificationCounts.pending})`],
-                    ['approved', `Approved (${verificationCounts.approved})`],
-                    ['rejected', `Rejected (${verificationCounts.rejected})`],
-                  ] as const).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setVerificationFilter(id)}
-                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                        verificationFilter === id
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-medium text-slate-600" htmlFor="ist-date-picker">
+                    Select Date (IST)
+                  </label>
+                  <input
+                    id="ist-date-picker"
+                    type="date"
+                    value={selectedIstDate}
+                    onChange={(e) => setSelectedIstDate(e.target.value || getTodayIstDateKey())}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm outline-none focus:border-emerald-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIstDate(getTodayIstDateKey())}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Today
+                  </button>
                 </div>
               </div>
 
-              <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
-                <strong className="font-semibold">Verification reminder:</strong> Always confirm the exact amount and UTR number inside your bank or UPI app before clicking Verify Payment. A screenshot alone is not proof of settlement.
+              {/* Four strictly separated financial values */}
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <div className="rounded-xl border border-slate-200 bg-white p-5">
+                  <p className="text-xs font-medium text-slate-500">1. Total Sales (Placed)</p>
+                  <p className="mt-1.5 font-display text-2xl font-bold text-slate-900 tabular-nums">
+                    {formatINR(selectedDaySummary.totalSales)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Non-cancelled orders placed on {selectedIstDate}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-5">
+                  <p className="text-xs font-medium text-emerald-800">2. Collected Revenue</p>
+                  <p className="mt-1.5 font-display text-2xl font-bold text-emerald-900 tabular-nums">
+                    {formatINR(selectedDaySummary.collectedRevenue)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-emerald-700">
+                    Received &amp; recorded on {selectedIstDate} (excludes unverified UPI &amp; uncollected COD)
+                  </p>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-5">
+                  <p className="text-xs font-medium text-amber-800">3. Unverified UPI Payments</p>
+                  <p className="mt-1.5 font-display text-2xl font-bold text-amber-900 tabular-nums">
+                    {formatINR(selectedDaySummary.unverifiedUpiAmount)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-amber-700">
+                    {selectedDaySummary.unverifiedUpiCount} order(s) with UTR Submitted / Unverified
+                  </p>
+                </div>
+                <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-5">
+                  <p className="text-xs font-medium text-sky-800">4. Cash on Delivery (Pending)</p>
+                  <p className="mt-1.5 font-display text-2xl font-bold text-sky-900 tabular-nums">
+                    {formatINR(selectedDaySummary.codPendingAmount)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-sky-700">
+                    {selectedDaySummary.codPendingCount} COD order(s) pending cash collection
+                  </p>
+                </div>
               </div>
 
-              {verifications.length === 0 ? (
-                <div className="rounded-xl border border-slate-200 bg-white px-6 py-14 text-center text-sm text-slate-500">
-                  No payment submissions match this filter.
+              {/* Order Counts & Payment Method Breakdown */}
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-4">
+                  <div>
+                    <p className="text-[11px] text-slate-500">Order Count</p>
+                    <p className="mt-1 font-display text-xl font-bold tabular-nums">{selectedDaySummary.totalOrders}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">Delivered</p>
+                    <p className="mt-1 font-display text-xl font-bold text-emerald-700 tabular-nums">{selectedDaySummary.deliveredCount}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">Pending / Active</p>
+                    <p className="mt-1 font-display text-xl font-bold text-amber-700 tabular-nums">{selectedDaySummary.pendingCount}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">Cancelled</p>
+                    <p className="mt-1 font-display text-xl font-bold text-rose-700 tabular-nums">{selectedDaySummary.cancelledCount}</p>
+                  </div>
                 </div>
-              ) : (
-                <div className="space-y-4">
-                  {verifications.map((v) => {
-                    const isPre = v.order_type === 'pre_order_full';
-                    const isPending = v.status === 'Verification Pending';
-                    return (
-                      <article key={v.id} className="rounded-xl border border-slate-200 bg-white p-5">
-                        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-3.5">
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
-                                {v.order_ref}
-                              </span>
-                              <span className={`text-xs font-medium ${isPre ? 'text-sky-800' : 'text-emerald-800'}`}>
-                                {isPre ? 'Pre-Order (100% Full)' : 'Regular Order'}
-                              </span>
-                              <span className="text-xs text-slate-300">·</span>
-                              <span className="text-xs text-slate-500">
-                                Submitted {formatDateTime(v.submitted_at)}
-                              </span>
-                            </div>
-                            <p className="mt-1 text-sm font-medium text-slate-900">
-                              {v.customer_name}{' '}
-                              <span className="font-mono text-xs text-slate-500">({v.customer_id})</span>{' '}
-                              <span className="text-xs text-slate-500">· {v.customer_mobile}</span>
-                            </p>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-4">
-                            <StatusText status={v.status} />
-                            <span className="font-display text-xl font-bold text-slate-900 tabular-nums">
-                              {formatINR(v.amount)}
-                            </span>
-                          </div>
-                        </div>
+                <div className="flex flex-col justify-center gap-2 rounded-xl border border-slate-200 bg-white p-5 text-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">UPI Orders Placed ({selectedIstDate})</span>
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">{formatINR(selectedDaySummary.upiSalesTotal)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">COD Orders Placed ({selectedIstDate})</span>
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">{formatINR(selectedDaySummary.codSalesTotal)}</span>
+                  </div>
+                </div>
+              </div>
 
-                        <dl className="mt-3.5 grid gap-3 text-xs sm:grid-cols-4">
-                          <div className="sm:col-span-2">
-                            <dt className="text-slate-500">Products Purchased (with Variant IDs)</dt>
-                            {v.items_detail && v.items_detail.length > 0 ? (
-                              <dd className="mt-1 overflow-x-auto rounded-lg border border-slate-100">
-                                <table className="w-full text-left text-[11px]">
-                                  <thead className="bg-slate-50 text-slate-500">
-                                    <tr>
-                                      <th className="px-2 py-1">Variant</th>
-                                      <th className="px-2 py-1">Product</th>
-                                      <th className="px-2 py-1">Pack</th>
-                                      <th className="px-2 py-1 text-right">Qty</th>
-                                      <th className="px-2 py-1 text-right">Subtotal</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-slate-100">
-                                    {v.items_detail.map((it, idx) => (
-                                      <tr key={idx}>
-                                        <td className="px-2 py-1 font-mono font-bold text-emerald-800">
-                                          {it.variant_code ? `#${it.variant_code}` : '—'}
-                                        </td>
-                                        <td className="px-2 py-1 font-medium text-slate-900">{it.product_name}</td>
-                                        <td className="px-2 py-1 text-slate-600">{it.pack_size || it.unit}</td>
-                                        <td className="px-2 py-1 text-right tabular-nums">{it.quantity}</td>
-                                        <td className="px-2 py-1 text-right font-mono tabular-nums">{formatINR(it.subtotal)}</td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </dd>
-                            ) : (
-                              <dd className="mt-0.5 font-medium text-slate-900">{v.items_summary}</dd>
-                            )}
-                            {isPre && v.expected_collection_date && (
-                              <dd className="mt-1 text-slate-600">
-                                Scheduled Pickup: <strong>{formatDate(v.expected_collection_date)}</strong>
-                              </dd>
-                            )}
-                          </div>
-                          <div>
-                            <dt className="text-slate-500">UPI Transaction Ref (UTR)</dt>
-                            <dd className="mt-0.5 font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                              {v.utr_number}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-slate-500">Payment Screenshot</dt>
-                            <dd className="mt-1 space-y-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setViewingProof({
-                                    id: v.id,
-                                    title: `${v.order_ref} — ${v.customer_name}`,
-                                    utr: v.utr_number,
-                                  })
-                                }
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
-                              >
-                                <Eye className="h-3.5 w-3.5 text-emerald-700" />
-                                View Proof
-                              </button>
-                              <p className="text-[11px] text-slate-500">
-                                {v.payment_proof_public_id
-                                  ? `Private Cloudinary · Status: ${v.payment_proof_status || 'submitted'}`
-                                  : v.proof_storage_key
-                                  ? 'Legacy Firebase Storage record'
-                                  : 'Proof attached'}
+              {/* Orders for selected IST date */}
+              <div className="rounded-xl border border-slate-200 bg-white">
+                <div className="border-b border-slate-200 px-5 py-3.5">
+                  <h2 className="font-display text-lg font-semibold text-slate-900">
+                    Orders &amp; Transactions — {selectedIstDate}
+                  </h2>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-slate-100 bg-slate-50 text-xs text-slate-600">
+                      <tr>
+                        <th className="px-4 py-2.5">Order ID</th>
+                        <th className="px-4 py-2.5">Customer &amp; Fulfillment</th>
+                        <th className="px-4 py-2.5">Items (Product ID)</th>
+                        <th className="px-4 py-2.5">Method / UTR</th>
+                        <th className="px-4 py-2.5 text-right">Amount</th>
+                        <th className="px-4 py-2.5">Payment Status</th>
+                        <th className="px-4 py-2.5">Order Status</th>
+                        <th className="px-4 py-2.5 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {selectedDaySummary.orders.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500">
+                            No orders placed on {selectedIstDate} (IST).
+                          </td>
+                        </tr>
+                      ) : (
+                        selectedDaySummary.orders.map((o) => (
+                          <tr key={o.id}>
+                            <td className="px-4 py-3 font-mono text-xs font-bold whitespace-nowrap">{o.order_id}</td>
+                            <td className="px-4 py-3 text-xs">
+                              <p className="font-medium text-slate-900">{o.customer_name}</p>
+                              <p className="text-[11px] font-medium text-slate-500">
+                                {o.fulfillment_type === 'pickup' ? 'Store Pickup' : 'Delivery'}
+                                {o.fulfillment_type !== 'pickup' && o.delivery_address ? ` · ${o.delivery_address}` : ''}
                               </p>
-                            </dd>
-                          </div>
-                        </dl>
-
-                        {v.status === 'Rejected' && v.rejection_reason && (
-                          <p className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                            <strong>Rejection reason:</strong> {v.rejection_reason}
-                          </p>
-                        )}
-
-                        {v.reviewed_at && (
-                          <p className="mt-3 text-[11px] text-slate-500">
-                            Reviewed by {v.reviewed_by_admin_name || 'Admin'} on {formatDateTime(v.reviewed_at)}
-                          </p>
-                        )}
-
-                        {isPending && (
-                          <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3.5">
-                            <button
-                              type="button"
-                              disabled={verifyBusyId === v.id}
-                              onClick={() => approvePayment(v)}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                            >
-                              <CheckCircle2 className="h-4 w-4" />
-                              {verifyBusyId === v.id ? 'Verifying…' : 'Verify Payment'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={verifyBusyId === v.id}
-                              onClick={() => {
-                                setRejectTarget(v);
-                                setRejectReason('');
-                              }}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
-                            >
-                              <XCircle className="h-4 w-4" />
-                              Reject Payment
-                            </button>
-                          </div>
-                        )}
-                      </article>
-                    );
-                  })}
+                            </td>
+                            <td className="px-4 py-3 text-xs text-slate-600">
+                              {o.items
+                                .map((i) => {
+                                  const code = i.product_code ? `[${i.product_code}] ` : i.variant_code ? `[#${i.variant_code}] ` : '';
+                                  return `${code}${i.product_name}${i.pack_size ? ` (${i.pack_size})` : ''} × ${i.quantity}`;
+                                })
+                                .join(', ')}
+                            </td>
+                            <td className="px-4 py-3 text-xs">
+                              <span className="font-medium text-slate-700">
+                                {isManualUpiMethod(o.payment_method) ? 'UPI QR' : 'COD (Legacy)'}
+                              </span>
+                              {o.utr_number && (
+                                <p className="font-mono text-[11px] text-slate-500">UTR: {o.utr_number}</p>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(o.total_amount)}</td>
+                            <td className="px-4 py-3"><StatusText status={o.payment_status} /></td>
+                            <td className="px-4 py-3"><StatusText status={o.order_status} /></td>
+                            <td className="px-4 py-3 text-right text-xs whitespace-nowrap">
+                              {o.order_status !== 'Cancelled' && !isPaymentCollectedOrder(o) ? (
+                                <button
+                                  type="button"
+                                  disabled={orderBusyId === o.id}
+                                  onClick={() => orderAction(o, { action: 'mark_collected' })}
+                                  className="rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                                >
+                                  {orderBusyId === o.id ? 'Saving…' : 'Mark Collected'}
+                                </button>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
-              )}
+              </div>
+
+              {/* Daily Revenue History Table */}
+              <div className="rounded-xl border border-slate-200 bg-white">
+                <div className="border-b border-slate-200 px-5 py-3.5">
+                  <h2 className="font-display text-lg font-semibold text-slate-900">Daily Revenue History (IST)</h2>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-100 bg-slate-50 text-slate-600">
+                      <tr>
+                        <th className="px-4 py-2.5">Date (IST)</th>
+                        <th className="px-4 py-2.5 text-right">Orders</th>
+                        <th className="px-4 py-2.5 text-right">Total Sales</th>
+                        <th className="px-4 py-2.5 text-right">Collected Revenue</th>
+                        <th className="px-4 py-2.5 text-right">Unverified UPI</th>
+                        <th className="px-4 py-2.5 text-right">COD Pending</th>
+                        <th className="px-4 py-2.5 text-right">Cancelled</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {dailyRevenueHistory.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                            No revenue history recorded yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        dailyRevenueHistory.map((row) => (
+                          <tr
+                            key={row.dateKey}
+                            onClick={() => setSelectedIstDate(row.dateKey)}
+                            className={`cursor-pointer hover:bg-slate-50 ${
+                              row.dateKey === selectedIstDate ? 'bg-emerald-50/40' : ''
+                            }`}
+                          >
+                            <td className="px-4 py-2.5 font-mono font-semibold text-slate-900">{row.dateKey}</td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums">{row.totalOrders}</td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums">{formatINR(row.totalSales)}</td>
+                            <td className="px-4 py-2.5 text-right font-mono font-semibold text-emerald-700 tabular-nums">
+                              {formatINR(row.collectedRevenue)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono text-amber-700 tabular-nums">
+                              {formatINR(row.unverifiedUpiAmount)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono text-sky-700 tabular-nums">
+                              {formatINR(row.codPendingAmount)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono text-slate-500 tabular-nums">
+                              {row.cancelledCount}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           )}
 
@@ -1546,116 +1800,91 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
           {tab === 'products' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-4">
-                <h1 className="font-display text-2xl font-bold text-slate-900">Product Management</h1>
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-slate-900">Product Management</h1>
+                  <p className="text-xs text-slate-500">Manage product IDs, selling unit weights, stock in packets, selling prices, and product images.</p>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
                     openProductEditor({
+                      product_code: '',
                       product_name: '',
-                      category_id: categories[0]?.id || '',
-                      description: '',
-                      price: 40,
-                      purchase_cost: 0,
-                      unit: 'KG',
-                      stock_quantity: 50,
+                      selling_unit_qty: 500,
+                      selling_unit_measurement: 'gram',
+                      stock_quantity: 0,
+                      price: 0,
                       availability: 'available',
                       image_url: '',
                       image_public_id: '',
-                      pre_order_enabled: false,
                     })
                   }
                   className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
                 >
                   <Plus className="h-4 w-4" />
-                  Add Vegetable
+                  Add Product
                 </button>
               </div>
 
               <div className="flex flex-wrap gap-3">
                 <input
                   type="search"
-                  placeholder="Search product or code…"
+                  placeholder="Search product ID or name…"
                   value={prodSearch}
                   onChange={(e) => setProdSearch(e.target.value)}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-700"
+                  className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-700"
                 />
-                <select
-                  value={prodCatFilter}
-                  onChange={(e) => setProdCatFilter(e.target.value)}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-700"
-                >
-                  <option value="all">All Categories</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>{c.category_name}</option>
-                  ))}
-                </select>
               </div>
 
               <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
                     <tr>
-                      <th className="px-4 py-3 font-semibold">Vegetable</th>
-                      <th className="px-4 py-3 font-semibold">Category</th>
-                      <th className="px-4 py-3 text-right font-semibold">Selling Price</th>
-                      <th className="px-4 py-3 text-right font-semibold">Cost (Admin)</th>
-                      <th className="px-4 py-3 text-right font-semibold">Stock</th>
+                      <th className="px-4 py-3 font-semibold">Product ID</th>
+                      <th className="px-4 py-3 font-semibold">Product Name</th>
+                      <th className="px-4 py-3 font-semibold">Selling Unit</th>
+                      <th className="px-4 py-3 text-right font-semibold">Price / Packet</th>
+                      <th className="px-4 py-3 text-right font-semibold">Stock (Packets)</th>
                       <th className="px-4 py-3 font-semibold">Status</th>
-                      <th className="px-4 py-3 font-semibold">Pre-Order</th>
                       <th className="px-4 py-3 text-right font-semibold">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredProducts.map((p) => (
-                      <tr key={p.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-3">
-                            <VegetableVisual src={p.image_url} name={p.product_name} className="h-10 w-12 shrink-0 rounded-md" />
-                            <div>
-                              <p className="font-semibold text-slate-900">{p.product_name}</p>
-                              <p className="font-mono text-[11px] text-slate-400">{p.product_code}</p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-xs text-slate-600">{catMap.get(p.category_id) || '—'}</td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(p.price)}/{p.unit}</td>
-                        <td className="px-4 py-3 text-right font-mono text-xs text-slate-500 tabular-nums">{formatINR(p.purchase_cost ?? 0)}</td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums">{p.stock_quantity}</td>
-                        <td className="px-4 py-3">
-                          <StatusText status={p.availability === 'disabled' ? 'Disabled' : p.stock_quantity === 0 ? 'Out of Stock' : p.stock_quantity <= threshold ? 'Low Stock' : 'Available'} />
-                        </td>
-                        <td className="px-4 py-3 text-xs">
-                          <button
-                            type="button"
-                            onClick={() => toggleProductField(p, { pre_order_enabled: !p.pre_order_enabled })}
-                            className={`rounded-md px-2.5 py-1 font-medium ${
-                              p.pre_order_enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {p.pre_order_enabled ? 'Enabled' : 'Off'}
-                          </button>
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openVariantManager(p)}
-                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
-                              title="Manage Product Variants & IDs"
-                            >
-                              <Layers className="h-3.5 w-3.5" />
-                              Variants ({(p.variants || []).length})
-                            </button>
-                            <button type="button" onClick={() => openProductEditor(p)} className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900" aria-label="Edit">
-                              <Pencil className="h-4 w-4" />
-                            </button>
-                            <button type="button" onClick={() => deleteProduct(p.id)} className="rounded p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-700" aria-label="Delete">
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
+                    {filteredProducts.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">
+                          No products match your search.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      filteredProducts.map((p) => (
+                        <tr key={p.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3 font-mono text-xs font-bold text-slate-700">{p.product_code}</td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              <VegetableVisual src={p.image_url} name={p.product_name} className="h-10 w-12 shrink-0 rounded-md" />
+                              <p className="font-semibold text-slate-900">{p.product_name}</p>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-xs font-medium text-slate-700">{formatSellingUnit(p)}</td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(p.price)}</td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">{p.stock_quantity}</td>
+                          <td className="px-4 py-3">
+                            <StatusText status={p.availability === 'disabled' ? 'Disabled' : p.stock_quantity === 0 ? 'Out of Stock' : p.stock_quantity <= threshold ? 'Low Stock' : 'Available'} />
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button type="button" onClick={() => openProductEditor(p)} className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900" aria-label="Edit">
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                              <button type="button" onClick={() => deleteProduct(p.id)} className="rounded p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-700" aria-label="Delete">
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1753,52 +1982,141 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
             </div>
           )}
 
-          {/* 4. INVENTORY */}
+          {/* 4. OVERALL STOCK MANAGEMENT */}
           {tab === 'inventory' && (
             <div className="space-y-6">
-              <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-end justify-between gap-4">
                 <div>
-                  <h1 className="font-display text-2xl font-bold text-slate-900">Inventory Management</h1>
-                  <p className="text-sm text-slate-500">Low-stock alert threshold: {threshold} units (configurable in Settings).</p>
+                  <h1 className="font-display text-2xl font-bold text-slate-900">Overall Stock Management</h1>
+                  <p className="text-sm text-slate-500">Stock is tracked in packets. Orders deduct stock once on placement and restore once on cancellation.</p>
+                </div>
+                <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                  <label htmlFor="low-stock-threshold" className="font-medium text-slate-600">Low-Stock Threshold:</label>
+                  <input
+                    id="low-stock-threshold"
+                    type="number"
+                    min={1}
+                    value={thresholdDraft}
+                    onChange={(e) => setThresholdDraft(Number(e.target.value))}
+                    className="w-16 rounded border border-slate-300 px-2 py-1 font-mono text-xs tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    onClick={saveLowStockThreshold}
+                    className="rounded bg-emerald-700 px-2.5 py-1 font-semibold text-white hover:bg-emerald-800"
+                  >
+                    Save
+                  </button>
                 </div>
               </div>
+
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                <div className="rounded-xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs text-slate-500">Total Products</p>
+                  <p className="mt-1 font-display text-2xl font-bold text-slate-900 tabular-nums">{stockMetrics.totalProducts}</p>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+                  <p className="text-xs text-emerald-800">Total Available Packets</p>
+                  <p className="mt-1 font-display text-2xl font-bold text-emerald-900 tabular-nums">{stockMetrics.totalPackets}</p>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+                  <p className="text-xs text-amber-800">Low-Stock Products</p>
+                  <p className="mt-1 font-display text-2xl font-bold text-amber-900 tabular-nums">{stockMetrics.lowStock}</p>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-4">
+                  <p className="text-xs text-rose-800">Out-of-Stock Products</p>
+                  <p className="mt-1 font-display text-2xl font-bold text-rose-900 tabular-nums">{stockMetrics.outOfStock}</p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <input
+                  type="search"
+                  placeholder="Search by Product ID or Name…"
+                  value={stockSearch}
+                  onChange={(e) => setStockSearch(e.target.value)}
+                  className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-700"
+                />
+                <div className="flex flex-wrap gap-1 rounded-lg bg-slate-200/70 p-1">
+                  {([
+                    ['all', 'All'],
+                    ['available', 'Available'],
+                    ['low', 'Low Stock'],
+                    ['out', 'Out of Stock'],
+                  ] as const).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setStockFilter(id)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+                        stockFilter === id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
                     <tr>
-                      <th className="px-4 py-3 font-semibold">Product</th>
-                      <th className="px-4 py-3 text-right font-semibold">Available Stock</th>
-                      <th className="px-4 py-3 text-right font-semibold">Pre-Order Booked</th>
-                      <th className="px-4 py-3 font-semibold">Status</th>
-                      <th className="px-4 py-3 text-right font-semibold">Action</th>
+                      <th className="px-4 py-3 font-semibold">Product ID</th>
+                      <th className="px-4 py-3 font-semibold">Product Name</th>
+                      <th className="px-4 py-3 font-semibold">Selling Unit</th>
+                      <th className="px-4 py-3 text-right font-semibold">Available Stock (Packets)</th>
+                      <th className="px-4 py-3 font-semibold">Stock Status</th>
+                      <th className="px-4 py-3 text-right font-semibold">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {products.map((p) => (
-                      <tr key={p.id}>
-                        <td className="px-4 py-3 font-medium text-slate-900">
-                          {p.product_name} <span className="font-mono text-xs text-slate-400">({p.product_code})</span>
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums">{p.stock_quantity} {p.unit}</td>
-                        <td className="px-4 py-3 text-right font-mono text-emerald-700 tabular-nums">{p.pre_order_booked_qty} {p.unit}</td>
-                        <td className="px-4 py-3">
-                          <StatusText status={p.stock_quantity === 0 ? 'Out of Stock' : p.stock_quantity <= threshold ? 'Low Stock' : 'Available'} />
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAdjustProd(p);
-                              setAdjustMode('add');
-                              setAdjustQty(10);
-                            }}
-                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
-                          >
-                            Adjust Stock
-                          </button>
+                    {filteredStockProducts.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-10 text-center text-sm text-slate-500">
+                          No products match this stock filter.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      filteredStockProducts.map((p) => (
+                        <tr key={p.id}>
+                          <td className="px-4 py-3 font-mono text-xs font-bold text-slate-700">{p.product_code}</td>
+                          <td className="px-4 py-3 font-medium text-slate-900">{p.product_name}</td>
+                          <td className="px-4 py-3 text-xs text-slate-600">{formatSellingUnit(p)}</td>
+                          <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">{p.stock_quantity}</td>
+                          <td className="px-4 py-3">
+                            <StatusText status={p.stock_quantity === 0 ? 'Out of Stock' : p.stock_quantity <= threshold ? 'Low Stock' : 'Available'} />
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAdjustProd(p);
+                                setAdjustMode('add');
+                                setAdjustQty(10);
+                                setAdjustNote('');
+                              }}
+                              className="mr-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                            >
+                              + Add
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAdjustProd(p);
+                                setAdjustMode('deduct');
+                                setAdjustQty(1);
+                                setAdjustNote('');
+                              }}
+                              disabled={p.stock_quantity === 0}
+                              className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+                            >
+                              − Reduce
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1811,27 +2129,37 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-100 bg-slate-50 text-slate-500">
                       <tr>
-                        <th className="px-4 py-2.5">Date</th>
-                        <th className="px-4 py-2.5">Product</th>
-                        <th className="px-4 py-2.5">Type</th>
+                        <th className="px-4 py-2.5">Date / Time</th>
+                        <th className="px-4 py-2.5">Product ID</th>
+                        <th className="px-4 py-2.5">Product Name</th>
+                        <th className="px-4 py-2.5 text-right">Previous</th>
                         <th className="px-4 py-2.5 text-right">Change</th>
-                        <th className="px-4 py-2.5 text-right">Balance</th>
-                        <th className="px-4 py-2.5">Reference</th>
+                        <th className="px-4 py-2.5 text-right">Updated</th>
+                        <th className="px-4 py-2.5">Actor UID</th>
+                        <th className="px-4 py-2.5">Reason</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {logs.slice(0, 30).map((l) => (
-                        <tr key={l.id}>
-                          <td className="px-4 py-2 text-slate-500 tabular-nums">{formatDateTime(l.created_at)}</td>
-                          <td className="px-4 py-2 font-medium text-slate-900">{l.product_name}</td>
-                          <td className="px-4 py-2 text-slate-600">{l.change_type}</td>
-                          <td className={`px-4 py-2 text-right font-mono tabular-nums ${l.quantity_changed >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                            {l.quantity_changed >= 0 ? `+${l.quantity_changed}` : l.quantity_changed}
-                          </td>
-                          <td className="px-4 py-2 text-right font-mono tabular-nums">{l.new_quantity}</td>
-                          <td className="px-4 py-2 font-mono text-slate-500">{l.reference_id}</td>
+                      {logs.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="px-4 py-8 text-center text-slate-500">No stock movements recorded yet.</td>
                         </tr>
-                      ))}
+                      ) : (
+                        logs.slice(0, 50).map((l) => (
+                          <tr key={l.id}>
+                            <td className="px-4 py-2 text-slate-500 tabular-nums whitespace-nowrap">{formatDateTime(l.created_at)}</td>
+                            <td className="px-4 py-2 font-mono font-semibold text-slate-700">{l.product_code || l.reference_id || '—'}</td>
+                            <td className="px-4 py-2 font-medium text-slate-900">{l.product_name}</td>
+                            <td className="px-4 py-2 text-right font-mono text-slate-500 tabular-nums">{l.previous_quantity}</td>
+                            <td className={`px-4 py-2 text-right font-mono font-semibold tabular-nums ${l.quantity_changed >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                              {l.quantity_changed >= 0 ? `+${l.quantity_changed}` : l.quantity_changed}
+                            </td>
+                            <td className="px-4 py-2 text-right font-mono font-semibold tabular-nums">{l.new_quantity}</td>
+                            <td className="px-4 py-2 font-mono text-[10px] text-slate-500">{l.actor_uid || '—'}</td>
+                            <td className="px-4 py-2 text-slate-600">{l.reason || l.note || l.change_type}</td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -1899,17 +2227,35 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                           <td className="px-4 py-3 text-xs">
                             <p className="font-medium text-slate-900">{o.customer_name}</p>
                             <p className="font-mono text-slate-500">{o.customer_id}</p>
+                            <p className="mt-0.5 text-[11px] font-semibold text-slate-700">
+                              {o.fulfillment_type === 'pickup' ? 'Store Pickup' : 'Delivery'}
+                            </p>
+                            {o.fulfillment_type !== 'pickup' && o.delivery_address && (
+                              <p className="max-w-[200px] truncate text-[11px] text-slate-500" title={o.delivery_address}>
+                                {o.delivery_address}
+                              </p>
+                            )}
                           </td>
                           <td className="px-4 py-3 text-xs text-slate-600">
                             {o.items
-                              .map(
-                                (i) =>
-                                  `${i.variant_code ? `[#${i.variant_code}] ` : ''}${i.product_name}${i.pack_size ? ` ${i.pack_size}` : ''} × ${i.quantity}`
-                              )
+                              .map((i) => {
+                                const code = i.product_code ? `[${i.product_code}] ` : i.variant_code ? `[#${i.variant_code}] ` : '';
+                                return `${code}${i.product_name}${i.pack_size ? ` ${i.pack_size}` : ''} × ${i.quantity}`;
+                              })
                               .join(', ')}
                           </td>
                           <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(o.total_amount)}</td>
-                          <td className="px-4 py-3"><StatusText status={o.payment_status} /></td>
+                          <td className="px-4 py-3 text-xs">
+                            <StatusText status={o.payment_status} />
+                            <p className="mt-0.5 text-[11px] text-slate-500">
+                              {isManualUpiMethod(o.payment_method) ? 'UPI QR' : 'COD (Legacy)'}
+                            </p>
+                            {o.utr_number && (
+                              <p className="font-mono text-[11px] font-medium text-slate-700">
+                                UTR: {o.utr_number}
+                              </p>
+                            )}
+                          </td>
                           <td className="px-4 py-3"><StatusText status={o.order_status} /></td>
                           <td className="px-4 py-3 text-xs whitespace-nowrap">
                             <p className="text-slate-700">{formatDateTime(o.status_updated_at || o.updated_at)}</p>
@@ -1938,30 +2284,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                             {o.order_status === 'Pending' && o.payment_method === 'cod' && (
                               <button
                                 type="button"
+                                disabled={orderBusyId === o.id}
                                 onClick={() => orderAction(o, { order_status: 'Confirmed' })}
-                                className="mr-2 font-semibold text-emerald-700 hover:underline"
+                                className="mr-2 font-semibold text-emerald-700 hover:underline disabled:opacity-50"
                               >
                                 Confirm COD
                               </button>
                             )}
-                            {o.payment_method === 'cod' && !o.payment_verified && o.order_status !== 'Cancelled' && (
+                            {o.order_status !== 'Cancelled' && !isPaymentCollectedOrder(o) && (
                               <button
                                 type="button"
-                                onClick={() => orderAction(o, { markCodPaid: true })}
-                                className="mr-2 font-medium text-sky-700 hover:underline"
+                                disabled={orderBusyId === o.id}
+                                onClick={() => orderAction(o, { action: 'mark_collected' })}
+                                className="mr-2 font-semibold text-sky-700 hover:underline disabled:opacity-50"
                               >
-                                Mark Paid
+                                Mark Collected
                               </button>
                             )}
                             {o.order_status !== 'Completed' && o.order_status !== 'Delivered' && o.order_status !== 'Cancelled' && (
-                              <button type="button" onClick={() => orderAction(o, { action: 'cancel' })} className="mr-2 font-medium text-rose-700 hover:underline">
+                              <button
+                                type="button"
+                                disabled={orderBusyId === o.id}
+                                onClick={() => orderAction(o, { action: 'cancel' })}
+                                className="mr-2 font-medium text-rose-700 hover:underline disabled:opacity-50"
+                              >
                                 Cancel
                               </button>
                             )}
-                            {(o.payment_status === 'Successful' ||
-                              o.payment_status === 'Paid' ||
-                              o.payment_status === 'Approved') && (
-                              <button type="button" onClick={() => orderAction(o, { action: 'refund' })} className="font-medium text-sky-700 hover:underline">
+                            {isPaymentCollectedOrder(o) && (
+                              <button
+                                type="button"
+                                disabled={orderBusyId === o.id}
+                                onClick={() => orderAction(o, { action: 'refund' })}
+                                className="font-medium text-sky-700 hover:underline disabled:opacity-50"
+                              >
                                 Refund
                               </button>
                             )}
@@ -2460,7 +2816,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   rows={3}
                   value={upiSettingsDraft.instructions || ''}
                   onChange={(e) => setUpiSettingsDraft({ ...upiSettingsDraft, instructions: e.target.value })}
-                  placeholder="Scan the QR code, pay the exact order total via GPay/PhonePe/Paytm, then enter your 12-digit UTR number and upload the screenshot."
+                  placeholder="Scan the QR code, pay the exact order total via GPay/PhonePe/Paytm, then enter your UTR transaction reference number to place your order."
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-700"
                 />
               </div>
@@ -2566,12 +2922,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   <table className="w-full text-left text-sm">
                     <thead className="border-b border-slate-200 text-xs text-slate-600">
                       <tr>
-                        <th className="py-2">Vegetable</th>
+                        <th className="py-2">Product</th>
                         <th className="py-2 text-right">Normal Qty</th>
                         <th className="py-2 text-right">Pre-Order Qty</th>
-                        <th className="py-2 text-right">Revenue</th>
-                        <th className="py-2 text-right">Cost</th>
-                        <th className="py-2 text-right">Est. Profit</th>
+                        <th className="py-2 text-right">Sales Amount</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2581,8 +2935,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                           <td className="py-2 text-right font-mono tabular-nums">{r.normal_qty} {r.unit}</td>
                           <td className="py-2 text-right font-mono tabular-nums">{r.preorder_qty} {r.unit}</td>
                           <td className="py-2 text-right font-mono tabular-nums">{formatINR(r.revenue)}</td>
-                          <td className="py-2 text-right font-mono text-slate-500 tabular-nums">{formatINR(r.cost)}</td>
-                          <td className="py-2 text-right font-mono font-semibold text-emerald-700 tabular-nums">{formatINR(r.profit)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -2636,23 +2988,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   <label className="mb-1 block text-xs font-medium text-slate-700">Pickup Hours</label>
                   <input value={settingsDraft.pickup_hours || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, pickup_hours: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                 </div>
-                <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">Enable Cash on Delivery (COD)</p>
-                    <p className="text-xs text-slate-500">Allow customers to pay in cash on delivery for regular orders.</p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settingsDraft.cod_enabled !== false}
-                    onChange={(e) => setSettingsDraft({ ...settingsDraft, cod_enabled: e.target.checked })}
-                    className="h-4 w-4 rounded border-slate-300 text-emerald-700"
-                  />
-                </label>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
-                  <strong className="text-slate-900">Active Payment Method:</strong>{' '}
-                  {settings?.razorpay_configured
-                    ? 'Razorpay keys configured via server environment.'
-                    : 'Manual UPI QR Code Payment is active (configured in Payment Settings). Razorpay remains optional and ready for future API keys.'}
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
+                  <strong>Active Payment Method:</strong> UPI QR Code Payment with mandatory UTR number. Cash on Delivery has been disabled for new orders (existing historical COD records remain preserved in Orders and Daily Revenue).
                 </div>
                 <button type="submit" className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800">
                   Save Settings
@@ -2701,46 +3038,88 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         </main>
       </div>
 
-      {/* Product Editor Modal */}
+      {/* Product Editor Modal — strictly 6 core fields + Cloudinary product image */}
       {editingProduct && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4">
-          <form onSubmit={saveProduct} className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
+          <form onSubmit={saveProduct} className="max-h-[90dvh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="font-display text-xl font-bold">{editingProduct.id ? 'Edit Vegetable' : 'Add Vegetable'}</h2>
+              <h2 className="font-display text-xl font-bold">{editingProduct.id ? 'Edit Product' : 'Add Product'}</h2>
               <button type="button" onClick={closeProductEditor} disabled={productSaving}><X className="h-5 w-5 text-slate-500" /></button>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-700">Vegetable Name</label>
-                <input required value={editingProduct.product_name || ''} onChange={(e) => setEditingProduct({ ...editingProduct, product_name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Product ID (Unique, e.g. FH-001)</label>
+                <input
+                  required
+                  placeholder="FH-001"
+                  value={editingProduct.product_code || ''}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, product_code: e.target.value.toUpperCase() })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm uppercase outline-none focus:border-emerald-700"
+                />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Category</label>
-                <select required value={editingProduct.category_id || ''} onChange={(e) => setEditingProduct({ ...editingProduct, category_id: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
-                  {categories.map((c) => <option key={c.id} value={c.id}>{c.category_name}</option>)}
+                <label className="mb-1 block text-xs font-medium text-slate-700">Product Name</label>
+                <input
+                  required
+                  placeholder="e.g. Fresh Tomato"
+                  value={editingProduct.product_name || ''}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, product_name: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-700"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Selling Unit Quantity</label>
+                <input
+                  required
+                  type="number"
+                  min={0.01}
+                  step="any"
+                  placeholder="e.g. 250, 500, 1, 2, 5"
+                  value={editingProduct.selling_unit_qty ?? ''}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, selling_unit_qty: Number(e.target.value) })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-700"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Selling Unit Measurement</label>
+                <select
+                  required
+                  value={editingProduct.selling_unit_measurement || 'kg'}
+                  onChange={(e) =>
+                    setEditingProduct({
+                      ...editingProduct,
+                      selling_unit_measurement: e.target.value as SellingUnitMeasurement,
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-700"
+                >
+                  <option value="gram">gram</option>
+                  <option value="kg">kg</option>
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Selling Unit</label>
-                <select value={editingProduct.unit || 'KG'} onChange={(e) => setEditingProduct({ ...editingProduct, unit: e.target.value as SellingUnit })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
-                  {UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
-                </select>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Available Stock (Packets)</label>
+                <input
+                  required
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={editingProduct.stock_quantity ?? 0}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, stock_quantity: Number(e.target.value) })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-700"
+                />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Selling Price (₹)</label>
-                <input required type="number" min={1} step="0.5" value={editingProduct.price ?? ''} onChange={(e) => setEditingProduct({ ...editingProduct, price: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm" />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Purchase Cost (₹ · Admin Only)</label>
-                <input type="number" min={0} step="0.5" value={editingProduct.purchase_cost ?? 0} onChange={(e) => setEditingProduct({ ...editingProduct, purchase_cost: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm" />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Available Stock</label>
-                <input required type="number" min={0} value={editingProduct.stock_quantity ?? 0} onChange={(e) => setEditingProduct({ ...editingProduct, stock_quantity: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm" />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-700">Description</label>
-                <textarea rows={2} value={editingProduct.description || ''} onChange={(e) => setEditingProduct({ ...editingProduct, description: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <label className="mb-1 block text-xs font-medium text-slate-700">Selling Price per Packet (₹)</label>
+                <input
+                  required
+                  type="number"
+                  min={0}
+                  step="0.5"
+                  value={editingProduct.price ?? ''}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, price: Number(e.target.value) })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-700"
+                />
               </div>
               <div className="sm:col-span-2">
                 <label className="mb-1.5 block text-xs font-medium text-slate-700">
@@ -2823,19 +3202,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   </div>
                 </div>
               </div>
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                <input type="checkbox" checked={Boolean(editingProduct.pre_order_enabled)} onChange={(e) => setEditingProduct({ ...editingProduct, pre_order_enabled: e.target.checked })} className="rounded" />
-                Enable for Advance Pre-Order
-              </label>
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                <input type="checkbox" checked={editingProduct.availability === 'disabled'} onChange={(e) => setEditingProduct({ ...editingProduct, availability: e.target.checked ? 'disabled' : 'available' })} className="rounded" />
-                Disable product from storefront
-              </label>
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button type="button" onClick={closeProductEditor} disabled={productSaving} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium disabled:opacity-50">Cancel</button>
               <button type="submit" disabled={productSaving || imageUploading} className="rounded-lg bg-emerald-700 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">
-                {productSaving ? 'Saving…' : 'Save Vegetable'}
+                {productSaving ? 'Saving…' : 'Save Product'}
               </button>
             </div>
           </form>
@@ -2847,14 +3218,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4">
           <form onSubmit={submitInventoryAdjust} className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-6 shadow-2xl">
             <h2 className="font-display text-lg font-bold">Adjust Stock: {adjustProd.product_name}</h2>
-            <p className="text-xs text-slate-500">Current: {adjustProd.stock_quantity} {adjustProd.unit}</p>
+            <p className="text-xs text-slate-500">
+              {adjustProd.product_code} · Current: <strong>{adjustProd.stock_quantity}</strong> packets ({formatSellingUnit(adjustProd)})
+            </p>
             <select value={adjustMode} onChange={(e) => setAdjustMode(e.target.value as 'add' | 'deduct' | 'set')} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
-              <option value="add">Add Stock (+)</option>
-              <option value="deduct">Deduct Stock (-)</option>
-              <option value="set">Set Exact Quantity (=)</option>
+              <option value="add">Add Stock (+ packets)</option>
+              <option value="deduct">Reduce Stock (− packets)</option>
+              <option value="set">Set Exact Quantity (= packets)</option>
             </select>
-            <input required type="number" min={0} value={adjustQty} onChange={(e) => setAdjustQty(Number(e.target.value))} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm" />
-            <input placeholder="Reason / note" value={adjustNote} onChange={(e) => setAdjustNote(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            <input
+              required
+              type="number"
+              min={0}
+              max={adjustMode === 'deduct' ? adjustProd.stock_quantity : undefined}
+              step={1}
+              value={adjustQty}
+              onChange={(e) => setAdjustQty(Number(e.target.value))}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+            />
+            <input required placeholder="Reason (e.g. Fresh harvest received, Damaged)" value={adjustNote} onChange={(e) => setAdjustNote(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setAdjustProd(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs">Cancel</button>
               <button type="submit" className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white">Apply</button>
@@ -2898,58 +3280,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
             </div>
           </div>
         </div>
-      )}
-      {/* Reject Payment Reason Modal */}
-      {rejectTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <form onSubmit={submitRejectPayment} className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-start justify-between">
-              <div>
-                <h2 className="font-display text-lg font-bold text-slate-900">Reject Payment Proof</h2>
-                <p className="font-mono text-xs text-slate-500">
-                  {rejectTarget.order_ref} · {formatINR(rejectTarget.amount)} · UTR {rejectTarget.utr_number}
-                </p>
-              </div>
-              <button type="button" onClick={() => setRejectTarget(null)}><X className="h-5 w-5 text-slate-500" /></button>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Rejection Reason (shown to customer)</label>
-              <textarea
-                required
-                rows={3}
-                value={rejectReason}
-                onChange={(e) => setRejectReason(e.target.value)}
-                placeholder="e.g. UTR not found in bank statement, incorrect amount paid, or blurry screenshot."
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-rose-600"
-              />
-            </div>
-            <p className="text-[11px] text-slate-500">
-              Rejected orders are NOT sent to the shopkeeper. The customer will be notified and allowed to upload corrected payment proof.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setRejectTarget(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium">
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={verifyBusyId === rejectTarget.id}
-                className="rounded-lg bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
-              >
-                {verifyBusyId === rejectTarget.id ? 'Rejecting…' : 'Confirm Rejection'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Authenticated Private Payment Proof Viewer */}
-      {viewingProof && (
-        <PaymentProofViewerModal
-          submissionId={viewingProof.id}
-          title={viewingProof.title}
-          utrNumber={viewingProof.utr}
-          onClose={() => setViewingProof(null)}
-        />
       )}
 
       {/* Manage Product Variants Modal */}

@@ -20,6 +20,7 @@ export const StatusText: React.FC<StatusTextProps> = ({ status }) => {
     s === 'successful' ||
     s === 'approved' ||
     s === 'paid' ||
+    s === 'collected' ||
     s === 'completed' ||
     s === 'delivered' ||
     s === 'confirmed' ||
@@ -29,7 +30,7 @@ export const StatusText: React.FC<StatusTextProps> = ({ status }) => {
   ) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 whitespace-nowrap">
-        {s === 'verified' || s === 'approved' ? (
+        {s === 'verified' || s === 'approved' || s === 'collected' ? (
           <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
         ) : (
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -68,6 +69,7 @@ export const StatusText: React.FC<StatusTextProps> = ({ status }) => {
     s === 'awaiting payment' ||
     s === 'verification pending' ||
     s === 'payment verification pending' ||
+    s === 'utr submitted / unverified' ||
     s === 'pending' ||
     s === 'low stock'
   ) {

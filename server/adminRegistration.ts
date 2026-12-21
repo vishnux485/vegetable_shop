@@ -52,21 +52,66 @@ function readAppletConfig(): AppletFirebaseConfig {
   return {};
 }
 
-function getResolvedProjectInfo(): { projectId: string; firestoreDatabaseId: string } {
+const SERVICE_ACCOUNT_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PEM_PRIVATE_KEY_BEGIN_REGEX = /-----BEGIN (?:RSA )?PRIVATE KEY-----/;
+const PEM_PRIVATE_KEY_END_REGEX = /-----END (?:RSA )?PRIVATE KEY-----/;
+
+export type FirebaseAdminConfigErrorCode =
+  | 'AUTH_NOT_CONFIGURED'
+  | 'FIREBASE_PROJECT_ID_MISSING'
+  | 'FIREBASE_CLIENT_EMAIL_INVALID'
+  | 'FIREBASE_PRIVATE_KEY_INVALID'
+  | 'FIREBASE_ADMIN_INIT_FAILED';
+
+/**
+ * Error thrown when Firebase Admin SDK server-side environment configuration
+ * is missing or malformed. Exposes only variable names, never values.
+ */
+export class FirebaseAdminConfigError extends Error {
+  public readonly code: FirebaseAdminConfigErrorCode;
+  public readonly missingVars: string[];
+  public readonly invalidVars: string[];
+  public readonly publicMessage: string;
+
+  constructor(options: {
+    code: FirebaseAdminConfigErrorCode;
+    message: string;
+    publicMessage: string;
+    missingVars?: string[];
+    invalidVars?: string[];
+  }) {
+    super(options.message);
+    this.name = 'FirebaseAdminConfigError';
+    this.code = options.code;
+    this.missingVars = options.missingVars || [];
+    this.invalidVars = options.invalidVars || [];
+    this.publicMessage = options.publicMessage;
+  }
+}
+
+function getResolvedProjectInfo(): {
+  projectId: string;
+  firestoreDatabaseId: string;
+  projectIdSource: 'env' | 'config' | 'none';
+  databaseIdSource: 'env' | 'config' | 'none';
+} {
   const fileConfig = readAppletConfig();
-  const projectId = (
+  const envProjectId = stripWrappingQuotes(
     process.env.FIREBASE_PROJECT_ID ||
-    process.env.GOOGLE_CLOUD_PROJECT ||
-    process.env.GCLOUD_PROJECT ||
-    fileConfig.projectId ||
-    ''
-  ).trim();
-  const firestoreDatabaseId = (
-    process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
-    fileConfig.firestoreDatabaseId ||
-    ''
-  ).trim();
-  return { projectId, firestoreDatabaseId };
+      process.env.GOOGLE_CLOUD_PROJECT ||
+      process.env.GCLOUD_PROJECT ||
+      ''
+  );
+  const configProjectId = stripWrappingQuotes(fileConfig.projectId || '');
+  const projectId = envProjectId || configProjectId;
+  const projectIdSource = envProjectId ? 'env' : configProjectId ? 'config' : 'none';
+
+  const envDatabaseId = stripWrappingQuotes(process.env.FIREBASE_FIRESTORE_DATABASE_ID || '');
+  const configDatabaseId = stripWrappingQuotes(fileConfig.firestoreDatabaseId || '');
+  const firestoreDatabaseId = envDatabaseId || configDatabaseId;
+  const databaseIdSource = envDatabaseId ? 'env' : configDatabaseId ? 'config' : 'none';
+
+  return { projectId, firestoreDatabaseId, projectIdSource, databaseIdSource };
 }
 
 function stripWrappingQuotes(value: string): string {
@@ -81,11 +126,43 @@ function stripWrappingQuotes(value: string): string {
   return trimmed;
 }
 
+/**
+ * Normalizes a PEM private key loaded from an environment variable (such as Netlify UI).
+ * Handles accidental outer quotes, double-escaped newlines, literal `\n` escapes,
+ * and CRLF/CR line endings without ever logging or exposing key contents.
+ */
+export function normalizePrivateKey(rawValue: string): string {
+  return stripWrappingQuotes(rawValue)
+    .replace(/\\\\r\\\\n/g, '\n')
+    .replace(/\\\\n/g, '\n')
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\n')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .trim();
+}
+
+function isExternalServerlessRuntime(): boolean {
+  return Boolean(
+    process.env.NETLIFY ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.AWS_EXECUTION_ENV ||
+      process.env.DEPLOY_ID
+  );
+}
+
 export function getAdminApp(): { app: App; firestoreDatabaseId: string; projectId: string } {
-  const { projectId, firestoreDatabaseId } = getResolvedProjectInfo();
+  const { projectId, firestoreDatabaseId, databaseIdSource } = getResolvedProjectInfo();
   if (!projectId) {
-    console.error('[FirebaseAdmin] Missing FIREBASE_PROJECT_ID (and fallback config projectId).');
-    throw new Error('FIREBASE_PROJECT_ID is not configured on the server.');
+    console.error('[FirebaseAdmin] Missing FIREBASE_PROJECT_ID (and fallback firebase-applet-config.json projectId).');
+    throw new FirebaseAdminConfigError({
+      code: 'FIREBASE_PROJECT_ID_MISSING',
+      missingVars: ['FIREBASE_PROJECT_ID'],
+      message: 'FIREBASE_PROJECT_ID is not configured on the server.',
+      publicMessage:
+        'Server authentication is not configured: missing FIREBASE_PROJECT_ID in Netlify environment variables.',
+    });
   }
 
   if (getApps().length > 0) {
@@ -93,15 +170,68 @@ export function getAdminApp(): { app: App; firestoreDatabaseId: string; projectI
   }
 
   const clientEmail = stripWrappingQuotes(process.env.FIREBASE_CLIENT_EMAIL || '');
-  const rawPrivateKey = stripWrappingQuotes(process.env.FIREBASE_PRIVATE_KEY || '');
-  const privateKey = rawPrivateKey.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n').trim();
+  const rawPrivateKey = process.env.FIREBASE_PRIVATE_KEY || '';
+  const privateKey = normalizePrivateKey(rawPrivateKey);
 
-  if (clientEmail && privateKey) {
-    if (!privateKey.includes('BEGIN PRIVATE KEY') || !privateKey.includes('END PRIVATE KEY')) {
-      console.error('[FirebaseAdmin] FIREBASE_PRIVATE_KEY is present but missing valid PEM boundaries.');
-      throw new Error('FIREBASE_PRIVATE_KEY is malformed.');
+  const missingCredVars: string[] = [];
+  if (!clientEmail) missingCredVars.push('FIREBASE_CLIENT_EMAIL');
+  if (!privateKey) missingCredVars.push('FIREBASE_PRIVATE_KEY');
+
+  if (missingCredVars.length > 0) {
+    // Fail clearly on Netlify/Lambda, or whenever only half of the service account pair was configured
+    const partiallyConfigured = missingCredVars.length === 1;
+    if (isExternalServerlessRuntime() || partiallyConfigured) {
+      console.error('[FirebaseAdmin] Missing required server environment variables:', {
+        missingVars: missingCredVars,
+        projectId,
+        databaseIdSource,
+        runtime: isExternalServerlessRuntime() ? 'netlify-or-lambda' : 'node',
+      });
+      throw new FirebaseAdminConfigError({
+        code: 'AUTH_NOT_CONFIGURED',
+        missingVars: missingCredVars,
+        message: `Missing required server environment variables: ${missingCredVars.join(', ')}.`,
+        publicMessage: `Server authentication is not configured: missing ${missingCredVars.join(', ')} in Netlify environment variables.`,
+      });
     }
-    // External runtime (e.g., Netlify Functions): authenticate via server-side env vars only
+
+    // Google Cloud / AI Studio preview runtime: use Application Default Credentials (no key file)
+    const app = initializeApp({ projectId });
+    return { app, firestoreDatabaseId, projectId };
+  }
+
+  if (!SERVICE_ACCOUNT_EMAIL_REGEX.test(clientEmail)) {
+    console.error('[FirebaseAdmin] FIREBASE_CLIENT_EMAIL is set but not a valid email address.');
+    throw new FirebaseAdminConfigError({
+      code: 'FIREBASE_CLIENT_EMAIL_INVALID',
+      invalidVars: ['FIREBASE_CLIENT_EMAIL'],
+      message: 'FIREBASE_CLIENT_EMAIL is malformed.',
+      publicMessage:
+        'Server authentication is misconfigured: FIREBASE_CLIENT_EMAIL is not a valid service account email.',
+    });
+  }
+
+  if (!PEM_PRIVATE_KEY_BEGIN_REGEX.test(privateKey) || !PEM_PRIVATE_KEY_END_REGEX.test(privateKey)) {
+    console.error('[FirebaseAdmin] FIREBASE_PRIVATE_KEY is present but missing valid PEM boundaries.');
+    throw new FirebaseAdminConfigError({
+      code: 'FIREBASE_PRIVATE_KEY_INVALID',
+      invalidVars: ['FIREBASE_PRIVATE_KEY'],
+      message: 'FIREBASE_PRIVATE_KEY is malformed (missing PEM boundaries).',
+      publicMessage:
+        'Server authentication is misconfigured: FIREBASE_PRIVATE_KEY is malformed (missing PEM BEGIN/END PRIVATE KEY header or valid \\n newlines).',
+    });
+  }
+
+  const saDomainMatch = clientEmail.match(/@([^.]+)\.iam\.gserviceaccount\.com$/i);
+  if (saDomainMatch && saDomainMatch[1].toLowerCase() !== projectId.toLowerCase()) {
+    console.warn('[FirebaseAdmin] Service account project does not match FIREBASE_PROJECT_ID:', {
+      serviceAccountProject: saDomainMatch[1],
+      configuredProjectId: projectId,
+    });
+  }
+
+  // External runtime (e.g., Netlify Functions): authenticate via server-side env vars only
+  try {
     const app = initializeApp({
       credential: cert({
         projectId,
@@ -111,21 +241,25 @@ export function getAdminApp(): { app: App; firestoreDatabaseId: string; projectI
       projectId,
     });
     return { app, firestoreDatabaseId, projectId };
+  } catch (err) {
+    const code = getErrorCode(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isPrivateKeyIssue =
+      /PEM|private key|DECODER|unsupported|ASN\.1|key/i.test(rawMsg);
+    console.error('[FirebaseAdmin] initializeApp(cert(...)) failed:', {
+      code: code || 'unknown',
+      reason: isPrivateKeyIssue ? 'invalid_private_key_or_pem' : 'credential_init_error',
+      projectId,
+    });
+    throw new FirebaseAdminConfigError({
+      code: isPrivateKeyIssue ? 'FIREBASE_PRIVATE_KEY_INVALID' : 'FIREBASE_ADMIN_INIT_FAILED',
+      invalidVars: isPrivateKeyIssue ? ['FIREBASE_PRIVATE_KEY'] : [],
+      message: 'Failed to initialize Firebase Admin SDK with provided server credentials.',
+      publicMessage: isPrivateKeyIssue
+        ? 'Server authentication is misconfigured: FIREBASE_PRIVATE_KEY could not be parsed. Copy the full private_key value with \\n newline escapes into Netlify environment variables.'
+        : 'Server authentication is misconfigured: verify FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in Netlify environment variables.',
+    });
   }
-
-  const missingCredVars: string[] = [];
-  if (!clientEmail) missingCredVars.push('FIREBASE_CLIENT_EMAIL');
-  if (!rawPrivateKey) missingCredVars.push('FIREBASE_PRIVATE_KEY');
-
-  // On Netlify, Application Default Credentials are never present — fail clearly with 503-compatible error
-  if (process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    console.error('[FirebaseAdmin] Missing Netlify server credentials:', missingCredVars.join(', '));
-    throw new Error(`Missing required server environment variables: ${missingCredVars.join(', ')}.`);
-  }
-
-  // Google Cloud / AI Studio preview runtime: use Application Default Credentials (no key file)
-  const app = initializeApp({ projectId });
-  return { app, firestoreDatabaseId, projectId };
 }
 
 export function getNamedFirestore(app: App, firestoreDatabaseId: string): Firestore {
@@ -298,6 +432,17 @@ export async function handleAdminRegistration(
     adminAuth = getAuth(initialized.app);
     firestore = getNamedFirestore(initialized.app, firestoreDatabaseId);
   } catch (err) {
+    if (err instanceof FirebaseAdminConfigError) {
+      return {
+        status: 503,
+        body: {
+          error: err.publicMessage,
+          code: err.code,
+          ...(err.missingVars.length > 0 ? { missingEnvVars: err.missingVars } : {}),
+          ...(err.invalidVars.length > 0 ? { invalidEnvVars: err.invalidVars } : {}),
+        },
+      };
+    }
     console.error('[AdminRegistration] Failed to initialize Firebase Admin SDK:', err instanceof Error ? err.message : String(err));
     return {
       status: 503,

@@ -79,6 +79,8 @@
         "description": { "type": "string", "maxLength": 2000 },
         "price": { "type": "number" },
         "unit": { "type": "string", "enum": ["KG", "Gram", "Piece", "Bunch", "Packet"] },
+        "sellingUnitQty": { "type": "number" },
+        "sellingUnitMeasurement": { "type": "string", "enum": ["gram", "kg"] },
         "stockQuantity": { "type": "integer" },
         "availability": { "type": "string", "enum": ["available", "out_of_stock", "disabled"] },
         "featured": { "type": "boolean" },
@@ -95,7 +97,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "productCode", "productName", "categoryId", "price", "unit", "stockQuantity", "availability", "createdAt", "updatedAt"]
+      "required": ["id", "productCode", "productName", "price", "unit", "stockQuantity", "availability", "createdAt", "updatedAt"]
     },
     "ProductCost": {
       "title": "ProductCost",
@@ -141,11 +143,13 @@
         "description": { "type": "string", "maxLength": 2000 },
         "imageUrl": { "type": "string", "maxLength": 2048 },
         "unit": { "type": "string", "enum": ["KG", "Gram", "Piece", "Bunch", "Packet"] },
+        "sellingUnitQty": { "type": "number" },
+        "sellingUnitMeasurement": { "type": "string", "enum": ["gram", "kg"] },
         "stockQuantity": { "type": "integer" },
         "availability": { "type": "string", "enum": ["available", "out_of_stock", "disabled"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "productCode", "productName", "categoryId", "unit", "stockQuantity", "availability", "updatedAt"]
+      "required": ["id", "productCode", "productName", "unit", "stockQuantity", "availability", "updatedAt"]
     },
     "ShopkeeperVariant": {
       "title": "ShopkeeperVariant",
@@ -176,6 +180,7 @@
         "customerName": { "type": "string", "maxLength": 120 },
         "customerMobile": { "type": "string", "maxLength": 32 },
         "customerEmail": { "type": "string", "maxLength": 200 },
+        "fulfillmentType": { "type": "string", "enum": ["delivery", "pickup"] },
         "deliveryAddress": { "type": "string", "maxLength": 500 },
         "deliveryInstructions": { "type": "string", "maxLength": 500 },
         "items": { "type": "array" },
@@ -198,6 +203,10 @@
         "razorpayPaymentId": { "type": "string", "maxLength": 128 },
         "approvedByAdminId": { "type": "string", "maxLength": 128 },
         "processedByShopkeeperId": { "type": "string", "maxLength": 64 },
+        "stockDeducted": { "type": "boolean" },
+        "stockRestored": { "type": "boolean" },
+        "collectedAt": { "type": "string", "format": "date-time" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
         "statusUpdatedAt": { "type": "string", "format": "date-time" },
         "statusUpdatedByUid": { "type": "string", "maxLength": 128 },
         "statusUpdatedByRole": { "type": "string", "enum": ["admin", "shopkeeper", "customer"] },
@@ -209,7 +218,7 @@
     },
     "ShopkeeperOrder": {
       "title": "ShopkeeperOrder",
-      "description": "Strictly price-free order fulfillment mirror created by admin after order confirmation.",
+      "description": "Strictly price-free order fulfillment mirror created on order confirmation.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -217,10 +226,13 @@
         "customerId": { "type": "string", "maxLength": 32 },
         "customerName": { "type": "string", "maxLength": 120 },
         "customerMobile": { "type": "string", "maxLength": 32 },
+        "fulfillmentType": { "type": "string", "enum": ["delivery", "pickup"] },
+        "deliveryAddress": { "type": "string", "maxLength": 500 },
         "deliveryInstructions": { "type": "string", "maxLength": 500 },
         "items": { "type": "array" },
         "orderStatus": { "type": "string" },
         "processedByShopkeeperId": { "type": "string", "maxLength": 64 },
+        "deliveredAt": { "type": "string", "format": "date-time" },
         "statusUpdatedAt": { "type": "string", "format": "date-time" },
         "statusUpdatedByUid": { "type": "string", "maxLength": 128 },
         "statusUpdatedByRole": { "type": "string", "enum": ["admin", "shopkeeper", "customer"] },
@@ -371,17 +383,29 @@
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "productId": { "type": "string", "maxLength": 128 },
+        "productCode": { "type": "string", "maxLength": 32 },
         "productName": { "type": "string", "maxLength": 140 },
         "changeType": { "type": "string", "maxLength": 40 },
         "quantityChanged": { "type": "integer" },
         "previousQuantity": { "type": "integer" },
         "newQuantity": { "type": "integer" },
         "referenceId": { "type": "string", "maxLength": 64 },
+        "reason": { "type": "string", "maxLength": 200 },
         "note": { "type": "string", "maxLength": 500 },
         "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["admin", "shopkeeper", "customer"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "productId", "productName", "changeType", "quantityChanged", "previousQuantity", "newQuantity", "createdAt"]
+    },
+    "UtrLock": {
+      "title": "UtrLock",
+      "description": "Zero-PII atomic uniqueness registry keyed by normalized uppercase UTR number to prevent duplicate submissions.",
+      "type": "object",
+      "properties": {
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["createdAt"]
     },
     "Notification": {
       "title": "Notification",
@@ -441,12 +465,24 @@
         "timestamp": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "orderInternalId", "orderRef", "orderKind", "previousStatus", "newStatus", "updatedByUid", "updatedByRole", "timestamp"]
+    },
+    "Cart": {
+      "title": "Cart",
+      "description": "Per-user persisted shopping cart scoped strictly to the owning customer UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "items", "updatedAt"]
     }
   },
   "firestore": {
     "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRegistry" }, "description": "Trusted administrator UIDs." },
     "/shopkeepers/{uid}": { "schema": { "$ref": "#/entities/ShopkeeperRegistry" }, "description": "Trusted shopkeeper UIDs and operational profiles." },
     "/users/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User profiles (PII-isolated)." },
+    "/carts/{uid}": { "schema": { "$ref": "#/entities/Cart" }, "description": "Per-customer persisted shopping cart." },
     "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Product categories." },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Admin and customer product catalog (shopkeepers denied)." },
     "/productCosts/{productId}": { "schema": { "$ref": "#/entities/ProductCost" }, "description": "Admin-only purchase costs and margin inputs." },
@@ -462,6 +498,7 @@
     "/paymentTransactions/{txId}": { "schema": { "$ref": "#/entities/PaymentTransaction" }, "description": "Immutable payment audit trail (admin only)." },
     "/paymentVerifications/{submissionId}": { "schema": { "$ref": "#/entities/PaymentVerification" }, "description": "Manual UPI proof submissions (admin and owning customer only)." },
     "/inventoryLogs/{logId}": { "schema": { "$ref": "#/entities/InventoryLog" }, "description": "Stock movement audit logs." },
+    "/utrLocks/{utr}": { "schema": { "$ref": "#/entities/UtrLock" }, "description": "Zero-PII atomic UTR uniqueness registry." },
     "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Role- and user-scoped notifications." },
     "/settings/{settingId}": { "schema": { "$ref": "#/entities/Setting" }, "description": "Store and manual UPI display settings." },
     "/counters/{counterId}": { "schema": { "$ref": "#/entities/Counter" }, "description": "Monotonic sequential ID counters." }

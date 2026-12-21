@@ -1,6 +1,10 @@
 import crypto from 'crypto';
 import { getAuth } from 'firebase-admin/auth';
-import { getAdminApp, getNamedFirestore } from './adminRegistration.ts';
+import {
+  FirebaseAdminConfigError,
+  getAdminApp,
+  getNamedFirestore,
+} from './adminRegistration.ts';
 
 export type CloudinaryPurpose = 'product' | 'payment_qr';
 
@@ -158,13 +162,29 @@ async function verifyAuthenticatedCaller(
     app = initialized.app;
     firestoreDatabaseId = initialized.firestoreDatabaseId;
   } catch (err) {
-    console.error('[Cloudinary] Firebase Admin init failed:', err instanceof Error ? err.message : String(err));
+    if (err instanceof FirebaseAdminConfigError) {
+      return {
+        ok: false,
+        result: {
+          status: 503,
+          body: {
+            error: err.publicMessage,
+            code: err.code,
+            ...(err.missingVars.length > 0 ? { missingEnvVars: err.missingVars } : {}),
+            ...(err.invalidVars.length > 0 ? { invalidEnvVars: err.invalidVars } : {}),
+          },
+        },
+      };
+    }
+    const info = getSafeErrorInfo(err);
+    console.error('[Cloudinary] Firebase Admin init failed:', info);
     return {
       ok: false,
       result: {
         status: 503,
         body: {
-          error: 'Server authentication is not configured yet.',
+          error:
+            'Server authentication is not configured yet. Verify FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY, and FIREBASE_FIRESTORE_DATABASE_ID in Netlify environment variables.',
           code: 'AUTH_NOT_CONFIGURED',
         },
       },

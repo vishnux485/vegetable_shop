@@ -1,6 +1,7 @@
 export type UserRole = 'admin' | 'shopkeeper' | 'customer';
 export type AccountStatus = 'active' | 'inactive';
 export type SellingUnit = 'KG' | 'Gram' | 'Piece' | 'Bunch' | 'Packet';
+export type SellingUnitMeasurement = 'gram' | 'kg';
 
 export interface Profile {
   id: string;
@@ -72,6 +73,8 @@ export interface Product {
   price: number;
   purchase_cost?: number; // Stored ONLY in admin-only /productCosts/{productId}, never exposed to customers or shopkeepers
   unit: SellingUnit;
+  selling_unit_qty?: number; // Numeric packet weight/quantity (e.g. 250, 500, 1, 2, 5)
+  selling_unit_measurement?: SellingUnitMeasurement; // 'gram' | 'kg'
   stock_quantity: number;
   availability: 'available' | 'out_of_stock' | 'disabled';
   featured: boolean;
@@ -105,6 +108,8 @@ export interface ShopkeeperProduct {
   description: string;
   image_url: string;
   unit: SellingUnit;
+  selling_unit_qty?: number;
+  selling_unit_measurement?: SellingUnitMeasurement;
   stock_quantity: number;
   availability: 'available' | 'out_of_stock' | 'disabled';
   updated_at: string;
@@ -145,8 +150,10 @@ export type PaymentStatus =
   | 'Awaiting Payment'
   | 'Processing'
   | 'Verification Pending'
+  | 'UTR Submitted / Unverified'
   | 'Approved'
   | 'Paid'
+  | 'Collected'
   | 'Rejected'
   | 'Successful'
   | 'Failed'
@@ -159,10 +166,13 @@ export type PaymentProofStatus = 'submitted' | 'approved' | 'rejected';
 export const isManualUpiMethod = (method?: string | null): boolean =>
   method === 'manual_upi' || method === 'manual_upi_qr';
 
+export type FulfillmentType = 'delivery' | 'pickup';
+
 export interface OrderItem {
   id: string;
   order_id: string;
   product_id: string;
+  product_code?: string;
   variant_id?: string;
   variant_code?: number;
   pack_size?: string;
@@ -179,6 +189,7 @@ export interface OrderItem {
 export interface ShopkeeperOrderItem {
   variant_code?: number;
   product_id: string;
+  product_code?: string;
   product_name: string;
   pack_size?: string;
   unit: SellingUnit;
@@ -193,6 +204,7 @@ export interface Order {
   customer_name: string;
   customer_mobile: string;
   customer_email: string;
+  fulfillment_type?: FulfillmentType;
   delivery_address?: string;
   delivery_instructions?: string;
   items: OrderItem[];
@@ -217,6 +229,10 @@ export interface Order {
   approved_by_admin_id?: string | null;
   approved_at?: string | null;
   processed_by_shopkeeper_id: string | null;
+  stock_deducted?: boolean;
+  stock_restored?: boolean;
+  collected_at?: string | null;
+  delivered_at?: string | null;
   status_updated_at?: string;
   status_updated_by_uid?: string;
   status_updated_by_role?: UserRole;
@@ -227,7 +243,7 @@ export interface Order {
 
 /**
  * STRICTLY PRICE-FREE order mirror stored in /shopkeeperOrders.
- * Contains zero prices, subtotals, totals, discounts, delivery charges, or payment amounts.
+ * Contains zero prices, subtotals, totals, discounts, delivery charges, payment methods, UTRs, or proofs.
  */
 export interface ShopkeeperOrder {
   id: string;
@@ -235,10 +251,13 @@ export interface ShopkeeperOrder {
   customer_id: string; // e.g., USR1001
   customer_name: string;
   customer_mobile: string;
+  fulfillment_type?: FulfillmentType;
+  delivery_address?: string;
   delivery_instructions?: string;
   items: ShopkeeperOrderItem[];
   order_status: NormalOrderStatus;
   processed_by_shopkeeper_id: string | null;
+  delivered_at?: string | null;
   status_updated_at?: string;
   status_updated_by_uid?: string;
   status_updated_by_role?: UserRole;
@@ -450,6 +469,7 @@ export interface PaymentTransactionRecord {
 export interface InventoryLog {
   id: string;
   product_id: string;
+  product_code?: string;
   product_name: string;
   change_type:
     | 'manual_add'
@@ -463,7 +483,10 @@ export interface InventoryLog {
   previous_quantity: number;
   new_quantity: number;
   reference_id: string;
+  reason?: string;
   note: string;
+  actor_uid?: string;
+  actor_role?: UserRole;
   created_at: string;
 }
 
@@ -505,8 +528,24 @@ export interface AuthSessionUser {
   shopkeeper_id?: string;
 }
 
+export interface PersistedCartItem {
+  product_id: string;
+  product_code: string;
+  product_name: string;
+  variant_id: string;
+  variant_code: number;
+  pack_size: string;
+  unit: SellingUnit;
+  selling_unit_qty?: number;
+  selling_unit_measurement?: 'gram' | 'kg';
+  price: number;
+  image_url: string;
+  quantity: number;
+}
+
 export interface CartItem {
   product: Product;
   variant: ProductVariant;
   quantity: number;
+  unavailableReason?: string;
 }

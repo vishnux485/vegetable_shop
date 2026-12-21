@@ -1,40 +1,50 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import {
   AlertCircle,
   ArrowRight,
   CalendarDays,
   Check,
   CheckCircle2,
-  Eye,
+  Copy,
   Leaf,
+  MapPin,
   Menu,
   Minus,
   Plus,
   Printer,
+  QrCode,
   RotateCcw,
   Search,
   ShieldCheck,
   ShoppingBag,
+  Store,
   Trash2,
-  Upload,
   User,
   X,
 } from 'lucide-react';
-import { formatDate, formatDateTime, formatINR } from '../lib/api';
+import {
+  DEFAULT_DELIVERY_ADDRESS,
+  formatDate,
+  formatDateTime,
+  formatINR,
+  formatSellingUnit,
+  normalizeAndValidateUtr,
+} from '../lib/api';
 import { extractFriendlyError } from '../lib/firebase';
 import {
+  clearUserCart,
   createCustomerOrder,
   createCustomerPreOrder,
   fetchStoreSettings,
   fetchUpiSettings,
+  fetchUserCart,
+  saveUserCart,
   subscribeCustomerOrders,
   subscribeCustomerPreOrders,
   subscribePublicCatalog,
   updateMyProfile,
 } from '../lib/firestoreService';
-import { ManualUpiPaymentModal, type ManualUpiSessionPayload } from './ManualUpiPaymentModal';
 import { NotificationCenter } from './NotificationCenter';
-import { PaymentProofViewerModal } from './PaymentProofViewerModal';
 import { RazorpayCheckoutModal, type RazorpaySessionPayload } from './RazorpayCheckoutModal';
 import { StatusText } from './StatusText';
 import { VegetableVisual } from './VegetableVisual';
@@ -43,8 +53,10 @@ import type {
   AuthSessionUser,
   CartItem,
   Category,
+  FulfillmentType,
   ManualUpiSettings,
   Order,
+  PersistedCartItem,
   PreOrder,
   Product,
   ProductVariant,
@@ -117,10 +129,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [selectedVariantId, setSelectedVariantId] = useState<Record<string, string>>({});
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
 
-  // Normal Shopping Cart (separate from pre-orders)
+  // Normal Shopping Cart (separate from pre-orders, persisted per customer UID in Firestore)
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [persistedCartRaw, setPersistedCartRaw] = useState<PersistedCartItem[] | null>(null);
+  const [cartHydratedUid, setCartHydratedUid] = useState<string | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const clientOrderIdRef = useRef<string>('');
+  const submitLockRef = useRef(false);
 
   // Pre-Order booking modal
   const [bookingProduct, setBookingProduct] = useState<Product | null>(null);
@@ -132,8 +148,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
   // Payment & confirmation states
   const [upiSettings, setUpiSettings] = useState<ManualUpiSettings | null>(null);
-  const [manualUpiSession, setManualUpiSession] = useState<ManualUpiSessionPayload | null>(null);
-  const [viewingProof, setViewingProof] = useState<{ id: string; title: string; utr?: string } | null>(null);
   const [paymentSession, setPaymentSession] = useState<RazorpaySessionPayload | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
   const [confirmedPreOrder, setConfirmedPreOrder] = useState<PreOrder | null>(null);
@@ -148,9 +162,13 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
   const [profName, setProfName] = useState(user?.full_name || '');
   const [profMobile, setProfMobile] = useState(user?.mobile_number || '');
   const [profAddress, setProfAddress] = useState(user?.address || '');
-  const [checkoutAddress, setCheckoutAddress] = useState(user?.address || '');
-  const [checkoutInstructions, setCheckoutInstructions] = useState('');
-  const [checkoutMethod, setCheckoutMethod] = useState<'manual_upi' | 'cod'>('manual_upi');
+  const [fulfillmentType, setFulfillmentType] = useState<FulfillmentType>('delivery');
+  const [checkoutAddress, setCheckoutAddress] = useState(
+    user?.address?.trim() ? user.address : DEFAULT_DELIVERY_ADDRESS
+  );
+  const [checkoutUtr, setCheckoutUtr] = useState('');
+  const [checkoutUtrError, setCheckoutUtrError] = useState<string | null>(null);
+  const [upiCopied, setUpiCopied] = useState(false);
 
   const showToast = useCallback((kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
@@ -187,34 +205,205 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     return () => unsubCatalog();
   }, [loadCatalog]);
 
+  const reconcilePersistedCart = useCallback(
+    (saved: PersistedCartItem[], liveProducts: Product[]): CartItem[] => {
+      return saved.map((entry) => {
+        const liveProd =
+          liveProducts.find((p) => p.id === entry.product_id) ||
+          (entry.product_code
+            ? liveProducts.find((p) => p.product_code === entry.product_code)
+            : undefined);
+
+        if (!liveProd || liveProd.availability === 'disabled') {
+          const fallbackProd: Product = {
+            id: entry.product_id,
+            product_code: entry.product_code,
+            product_name: entry.product_name,
+            category_id: '',
+            price: entry.price,
+            unit: entry.unit,
+            selling_unit_qty: entry.selling_unit_qty,
+            selling_unit_measurement: entry.selling_unit_measurement,
+            stock_quantity: 0,
+            description: '',
+            image_url: entry.image_url,
+            availability: 'disabled',
+            featured: false,
+            seasonal: false,
+            offer_label: '',
+            pre_order_enabled: false,
+            pre_order_price: 0,
+            pre_order_expected_date: '',
+            pre_order_min_qty: 1,
+            pre_order_max_qty: 1,
+            pre_order_window_start: '',
+            pre_order_window_end: '',
+            pre_order_booked_qty: 0,
+            created_at: '',
+            updated_at: '',
+          };
+          const fallbackVar: ProductVariant = {
+            id: entry.variant_id || `${entry.product_id}-saved`,
+            variant_code: entry.variant_code || 101,
+            product_id: entry.product_id,
+            pack_size: entry.pack_size || formatSellingUnit(fallbackProd),
+            unit: entry.unit,
+            price: entry.price,
+            stock_quantity: 0,
+            availability: 'disabled',
+            image_url: entry.image_url,
+            created_at: '',
+            updated_at: '',
+          };
+          return {
+            product: fallbackProd,
+            variant: fallbackVar,
+            quantity: entry.quantity,
+            unavailableReason: 'This product is currently unavailable. Please remove it from your cart.',
+          };
+        }
+
+        const activeVars = (liveProd.variants || []).filter((v) => v.availability !== 'disabled');
+        const liveVar =
+          activeVars.find((v) => v.id === entry.variant_id) ||
+          activeVars.find((v) => v.variant_code === entry.variant_code) ||
+          activeVars[0];
+
+        if (!liveVar) {
+          const fallbackVar: ProductVariant = {
+            id: entry.variant_id || `${liveProd.id}-saved`,
+            variant_code: entry.variant_code || 101,
+            product_id: liveProd.id,
+            pack_size: entry.pack_size || formatSellingUnit(liveProd),
+            unit: entry.unit,
+            price: entry.price,
+            stock_quantity: 0,
+            availability: 'disabled',
+            image_url: liveProd.image_url || entry.image_url,
+            created_at: '',
+            updated_at: '',
+          };
+          return {
+            product: liveProd,
+            variant: fallbackVar,
+            quantity: entry.quantity,
+            unavailableReason: 'Selected pack size is no longer available. Please remove it.',
+          };
+        }
+
+        const availableStock = Math.min(liveProd.stock_quantity, liveVar.stock_quantity);
+        let unavailableReason: string | undefined;
+        if (liveVar.availability !== 'available' || availableStock <= 0) {
+          unavailableReason = 'Currently out of stock. Remove it or wait for restock.';
+        } else if (entry.quantity > availableStock) {
+          unavailableReason = `Only ${availableStock} packet${availableStock === 1 ? '' : 's'} left in stock. Please reduce quantity.`;
+        }
+
+        return {
+          product: liveProd,
+          variant: liveVar,
+          quantity: entry.quantity,
+          unavailableReason,
+        };
+      });
+    },
+    []
+  );
+
+  // Per-user cart hydration & isolation (never share carts across customers; never delete saved cart on logout)
   useEffect(() => {
+    let cancelled = false;
     if (user?.role === 'customer') {
       setProfName(user.full_name);
       setProfMobile(user.mobile_number);
       setProfAddress(user.address || '');
-      setCheckoutAddress((prev) => prev || user.address || '');
+      // Pre-fill checkout address from saved profile or default college address WITHOUT overwriting profile.
+      setCheckoutAddress(user.address?.trim() ? user.address : DEFAULT_DELIVERY_ADDRESS);
+      setFulfillmentType('delivery');
+      setCheckoutUtr('');
+      setCheckoutUtrError(null);
+      clientOrderIdRef.current = '';
+
+      // Clear any previous user's in-memory cart immediately before loading this UID's saved cart.
+      setCart([]);
+      setPersistedCartRaw(null);
+      setCartHydratedUid(null);
+
+      fetchUserCart(user.id).then((saved) => {
+        if (cancelled) return;
+        setPersistedCartRaw(saved);
+        setCartHydratedUid(user.id);
+      });
+
       const unsubOrders = subscribeCustomerOrders(user.id, setMyOrders);
       const unsubPre = subscribeCustomerPreOrders(user.id, setMyPreOrders);
       return () => {
+        cancelled = true;
         unsubOrders();
         unsubPre();
       };
     } else {
       setMyOrders([]);
       setMyPreOrders([]);
+      setCart([]);
+      setPersistedCartRaw(null);
+      setCartHydratedUid(null);
+      setCheckoutAddress(DEFAULT_DELIVERY_ADDRESS);
+      setFulfillmentType('delivery');
+      clientOrderIdRef.current = '';
     }
-  }, [user]);
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, user?.role]);
+
+  // Reconcile hydrated persisted cart once live catalog products load / update (without silently deleting items)
+  useEffect(() => {
+    if (!user || user.role !== 'customer' || cartHydratedUid !== user.id) return;
+    if (loading) return;
+    if (persistedCartRaw === null) return;
+    setCart(reconcilePersistedCart(persistedCartRaw, products));
+  }, [user, cartHydratedUid, persistedCartRaw, products, loading, reconcilePersistedCart]);
+
+  const serializeToPersisted = useCallback((items: CartItem[]): PersistedCartItem[] => {
+    return items.map((c) => ({
+      product_id: c.product.id,
+      product_code: c.product.product_code || '',
+      product_name: c.product.product_name,
+      variant_id: c.variant.id,
+      variant_code: c.variant.variant_code,
+      pack_size: c.variant.pack_size,
+      unit: c.variant.unit,
+      selling_unit_qty: c.product.selling_unit_qty,
+      selling_unit_measurement: c.product.selling_unit_measurement,
+      price: c.variant.price,
+      image_url: c.variant.image_url || c.product.image_url || '',
+      quantity: c.quantity,
+    }));
+  }, []);
+
+  const persistCartItems = useCallback(
+    (next: CartItem[]) => {
+      clientOrderIdRef.current = '';
+      setCart(next);
+      setPersistedCartRaw(serializeToPersisted(next));
+      if (user?.role === 'customer') {
+        saveUserCart(user.id, next).catch(() => {
+          showToast('err', 'Could not sync your cart to the cloud right now.');
+        });
+      }
+    },
+    [user, serializeToPersisted, showToast]
+  );
 
   const anyModalOpen = Boolean(
     cartOpen ||
       checkoutOpen ||
       bookingProduct ||
       detailProduct ||
-      manualUpiSession ||
       paymentSession ||
       confirmedOrder ||
-      confirmedPreOrder ||
-      viewingProof
+      confirmedPreOrder
   );
 
   useEffect(() => {
@@ -271,7 +460,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     const q = search.trim().toLowerCase();
     const list = products.filter((p) => {
       if (selectedCat !== 'all' && p.category_id !== selectedCat) return false;
-      if (q && !p.product_name.toLowerCase().includes(q) && !p.description.toLowerCase().includes(q)) return false;
+      if (
+        q &&
+        !p.product_name.toLowerCase().includes(q) &&
+        !p.description.toLowerCase().includes(q) &&
+        !(p.product_code || '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
       return true;
     });
     if (sortBy === 'price_asc') return [...list].sort((a, b) => a.price - b.price);
@@ -295,82 +491,177 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
 
   const cartCount = cart.reduce((acc, item) => acc + item.quantity, 0);
   const cartTotal = cart.reduce((acc, item) => acc + item.variant.price * item.quantity, 0);
+  const hasCartIssues = cart.some((item) => Boolean(item.unavailableReason));
+  const freeDeliveryThreshold = Number(settings?.free_delivery_threshold || 0);
+  const baseDeliveryCharge = Number(settings?.delivery_charge || 0);
+  const checkoutDeliveryCharge =
+    fulfillmentType === 'pickup'
+      ? 0
+      : freeDeliveryThreshold > 0 && cartTotal >= freeDeliveryThreshold
+      ? 0
+      : baseDeliveryCharge;
+  const checkoutPayableTotal = cartTotal + checkoutDeliveryCharge;
+
+  const isSameProduct = (a: Product, b: Product): boolean =>
+    a.id === b.id ||
+    (Boolean(a.product_code) &&
+      Boolean(b.product_code) &&
+      a.product_code.trim().toLowerCase() === b.product_code.trim().toLowerCase());
 
   const addToCart = (product: Product, variant: ProductVariant | undefined, qty = 1) => {
     if (!variant) {
       showToast('err', `No purchasable pack size available for ${product.product_name}.`);
       return;
     }
-    if (variant.stock_quantity <= 0 || variant.availability !== 'available') {
-      showToast('err', `${product.product_name} (${variant.pack_size}) is currently out of stock.`);
+    const maxStock = Math.min(product.stock_quantity, variant.stock_quantity);
+    if (maxStock <= 0 || variant.availability !== 'available') {
+      showToast('err', `${product.product_name} (${product.product_code || variant.pack_size}) is currently out of stock.`);
       return;
     }
-    setCart((prev) => {
-      const existing = prev.find((i) => i.variant.id === variant.id);
-      if (existing) {
-        const nextQty = Math.min(variant.stock_quantity, existing.quantity + qty);
-        return prev.map((i) => (i.variant.id === variant.id ? { ...i, quantity: nextQty, variant } : i));
+    const existing = cart.find((i) => isSameProduct(i.product, product));
+    let next: CartItem[];
+    if (existing) {
+      const nextQty = Math.min(maxStock, existing.quantity + qty);
+      next = cart.map((i) =>
+        isSameProduct(i.product, product)
+          ? { product, variant, quantity: nextQty, unavailableReason: undefined }
+          : i
+      );
+      if (existing.quantity + qty > maxStock) {
+        showToast('ok', `Updated ${product.product_name} (${product.product_code}) to maximum available stock (${maxStock} packets).`);
+      } else {
+        showToast('ok', `Updated ${product.product_name} (${product.product_code}) to ${nextQty} pack${nextQty === 1 ? '' : 's'}.`);
       }
-      return [...prev, { product, variant, quantity: Math.min(variant.stock_quantity, qty) }];
-    });
-    showToast('ok', `Added ${qty} pack${qty === 1 ? '' : 's'} of ${product.product_name} (${variant.pack_size} · #${variant.variant_code}).`);
+    } else {
+      const initialQty = Math.min(maxStock, qty);
+      next = [...cart, { product, variant, quantity: initialQty }];
+      showToast('ok', `Added ${initialQty} pack${initialQty === 1 ? '' : 's'} of ${product.product_name} (${product.product_code || `#${variant.variant_code}`}).`);
+    }
+    persistCartItems(next);
   };
 
-  const updateCartQty = (variantId: string, nextQty: number) => {
+  const updateCartQty = (productId: string, nextQty: number) => {
     if (nextQty <= 0) {
-      setCart((prev) => prev.filter((i) => i.variant.id !== variantId));
+      const next = cart.filter((i) => i.product.id !== productId);
+      persistCartItems(next);
       return;
     }
-    setCart((prev) =>
-      prev.map((i) =>
-        i.variant.id === variantId ? { ...i, quantity: Math.min(i.variant.stock_quantity, nextQty) } : i
-      )
-    );
+    const next = cart.map((i) => {
+      if (i.product.id !== productId) return i;
+      const maxStock = Math.min(i.product.stock_quantity, i.variant.stock_quantity);
+      const clampedQty = maxStock > 0 ? Math.min(maxStock, nextQty) : nextQty;
+      const updatedReason =
+        i.product.availability === 'disabled' || i.variant.availability !== 'available' || maxStock <= 0
+          ? i.unavailableReason
+          : clampedQty > maxStock
+          ? `Only ${maxStock} packet${maxStock === 1 ? '' : 's'} left in stock.`
+          : undefined;
+      return { ...i, quantity: clampedQty, unavailableReason: updatedReason };
+    });
+    persistCartItems(next);
   };
 
-  const startNormalCheckout = async () => {
+  const openCheckoutModal = () => {
     if (!user || user.role !== 'customer') {
       setCartOpen(false);
       onRequireAuth('customer', 'login');
       return;
     }
+    if (hasCartIssues) {
+      showToast('err', 'Please resolve unavailable or out-of-stock items in your cart before checkout.');
+      return;
+    }
+    if (!clientOrderIdRef.current) {
+      const rand = Math.random().toString(36).slice(2, 10);
+      clientOrderIdRef.current = `ord_${Date.now()}_${rand}`;
+    }
+    setCheckoutUtrError(null);
+    setCheckoutAddress((prev) =>
+      prev.trim() ? prev : user.address?.trim() ? user.address : DEFAULT_DELIVERY_ADDRESS
+    );
+    setCheckoutOpen(true);
+  };
+
+  const startNormalCheckout = async () => {
+    if (submitLockRef.current || actionBusy) return;
+    if (!user || user.role !== 'customer') {
+      setCartOpen(false);
+      onRequireAuth('customer', 'login');
+      return;
+    }
+    if (cart.length === 0) {
+      showToast('err', 'Your cart is empty.');
+      return;
+    }
+    if (hasCartIssues) {
+      showToast('err', 'Please fix unavailable or out-of-stock items in your cart before placing the order.');
+      return;
+    }
+    if (fulfillmentType === 'delivery' && !checkoutAddress.trim()) {
+      showToast('err', 'Please enter a delivery address or select Store Pickup.');
+      return;
+    }
+
+    setCheckoutUtrError(null);
+    const check = normalizeAndValidateUtr(checkoutUtr);
+    if (!check.valid) {
+      setCheckoutUtrError(check.error || 'Please enter a valid UTR number.');
+      return;
+    }
+    const cleanedUtr = check.value;
+
+    if (!clientOrderIdRef.current) {
+      const rand = Math.random().toString(36).slice(2, 10);
+      clientOrderIdRef.current = `ord_${Date.now()}_${rand}`;
+    }
+
+    submitLockRef.current = true;
     setActionBusy(true);
     try {
-      const itemLabel = `${cart.length} vegetable pack line${cart.length === 1 ? '' : 's'}`;
       const activeSettings = settings || (await fetchStoreSettings());
       const { order } = await createCustomerOrder({
         user,
         cart,
-        paymentMethod: checkoutMethod,
-        deliveryAddress: checkoutAddress.trim(),
-        deliveryInstructions: checkoutInstructions.trim(),
+        paymentMethod: 'manual_upi_qr',
+        utrNumber: cleanedUtr,
+        fulfillmentType,
+        deliveryAddress: fulfillmentType === 'delivery' ? checkoutAddress.trim() : '',
+        clientOrderId: clientOrderIdRef.current,
         settings: activeSettings,
       });
 
       setCheckoutOpen(false);
       setCartOpen(false);
+      setCheckoutUtr('');
+      setCheckoutUtrError(null);
+      clientOrderIdRef.current = '';
+      setCart([]);
+      setPersistedCartRaw([]);
+      await clearUserCart(user.id).catch(() => {});
+      setConfirmedOrder(order);
+      setTab('orders');
 
-      if (checkoutMethod === 'cod') {
-        setCart([]);
-        setConfirmedOrder(order);
-        setTab('orders');
-        showToast('ok', `Order ${order.order_id} placed with Cash on Delivery. Payment remains pending until collection.`);
-      } else {
-        const latestUpi = upiSettings || (await fetchUpiSettings());
-        setUpiSettings(latestUpi);
-        setManualUpiSession({
-          kind: 'normal',
-          internalId: order.id,
-          orderRef: order.order_id,
-          amount: order.total_amount,
-          itemLabel,
-          upiSettings: latestUpi,
-        });
-      }
+      showToast('ok', `Order ${order.order_id} confirmed! UTR recorded (Unverified until checked by store).`);
     } catch (err) {
-      showToast('err', extractFriendlyError(err, 'Unable to place order.'));
+      const msg = extractFriendlyError(err, 'Unable to place order.');
+      if (/utr/i.test(msg)) {
+        setCheckoutUtrError(msg);
+      }
+      showToast('err', msg);
     } finally {
+      submitLockRef.current = false;
       setActionBusy(false);
+    }
+  };
+
+  const handleCopyUpiId = async () => {
+    if (!upiSettings?.upi_id) return;
+    try {
+      await navigator.clipboard.writeText(upiSettings.upi_id);
+      setUpiCopied(true);
+      window.setTimeout(() => setUpiCopied(false), 2000);
+    } catch {
+      showToast('err', 'Could not copy UPI ID. Please copy it manually.');
     }
   };
 
@@ -402,7 +693,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
     }
     setActionBusy(true);
     try {
-      const label = `${bookingProduct.product_name} (${chosenVariant.pack_size} · #${chosenVariant.variant_code} × ${bookingQty} pack${bookingQty === 1 ? '' : 's'})`;
       const pre = await createCustomerPreOrder({
         user,
         product: bookingProduct,
@@ -411,62 +701,14 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         expectedCollectionDate: collectionDate,
         notes: bookingNotes,
       });
-      const latestUpi = upiSettings || (await fetchUpiSettings());
-      setUpiSettings(latestUpi);
       setBookingProduct(null);
       setRetryPreOrderId(null);
-      setManualUpiSession({
-        kind: 'preorder',
-        internalId: pre.id,
-        orderRef: pre.request_ref || pre.id,
-        amount: pre.total_amount,
-        itemLabel: label,
-        expectedCollectionDate: pre.expected_collection_date,
-        upiSettings: latestUpi,
-      });
+      setTab('preorders');
+      showToast('ok', `Pre-order request ${pre.request_ref || pre.id} created.`);
     } catch (err) {
-      showToast('err', extractFriendlyError(err, 'Unable to start pre-order payment.'));
+      showToast('err', extractFriendlyError(err, 'Unable to submit pre-order request.'));
     } finally {
       setActionBusy(false);
-    }
-  };
-
-  const openProofSubmissionModal = async (
-    kind: 'normal' | 'preorder',
-    record: Order | PreOrder,
-    isResubmit: boolean
-  ) => {
-    try {
-      const latestUpi = upiSettings || (await fetchUpiSettings());
-      setUpiSettings(latestUpi);
-      if (kind === 'normal') {
-        const ord = record as Order;
-        setManualUpiSession({
-          kind: 'normal',
-          internalId: ord.id,
-          orderRef: ord.order_id,
-          amount: ord.total_amount,
-          itemLabel: `${ord.items.length} fresh vegetable item${ord.items.length === 1 ? '' : 's'}`,
-          upiSettings: latestUpi,
-          isResubmit,
-          rejectionReason: ord.payment_rejection_reason,
-        });
-      } else {
-        const pre = record as PreOrder;
-        setManualUpiSession({
-          kind: 'preorder',
-          internalId: pre.id,
-          orderRef: pre.pre_order_id || pre.request_ref || pre.id,
-          amount: pre.total_amount,
-          itemLabel: `${pre.product_name} (${pre.quantity} ${pre.unit})`,
-          expectedCollectionDate: pre.expected_collection_date,
-          upiSettings: latestUpi,
-          isResubmit,
-          rejectionReason: pre.payment_rejection_reason,
-        });
-      }
-    } catch (err) {
-      showToast('err', extractFriendlyError(err, 'Could not load shop UPI settings.'));
     }
   };
 
@@ -759,9 +1001,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                               {catNameMap.get(p.category_id) || 'Vegetables'}
                               {p.offer_label ? ` · ${p.offer_label}` : ''}
                             </span>
-                            {variant && (
+                            {(p.product_code || variant) && (
                               <span className="font-mono text-[11px] font-semibold text-emerald-800 shrink-0">
-                                ID #{variant.variant_code}
+                                {p.product_code ? `ID: ${p.product_code}` : `ID #${variant?.variant_code}`}
                               </span>
                             )}
                           </div>
@@ -775,7 +1017,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             </button>
                             <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums shrink-0">
                               {formatINR(variant ? variant.price : p.price)}
-                              <span className="font-sans text-xs font-normal text-slate-500">/{variant ? variant.pack_size : p.unit}</span>
+                              <span className="font-sans text-xs font-normal text-slate-500">
+                                {' '}/ {variant ? variant.pack_size : formatSellingUnit(p)} packet
+                              </span>
                             </span>
                           </div>
                           {activeVariants.length > 0 && (
@@ -986,9 +1230,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             {catNameMap.get(p.category_id) || 'Vegetables'}
                             {p.offer_label ? ` · ${p.offer_label}` : ''}
                           </span>
-                          {variant && (
+                          {(p.product_code || variant) && (
                             <span className="font-mono text-[11px] font-semibold text-emerald-800 shrink-0">
-                              ID #{variant.variant_code}
+                              {p.product_code ? `ID: ${p.product_code}` : `ID #${variant?.variant_code}`}
                             </span>
                           )}
                         </div>
@@ -1002,7 +1246,9 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                           </button>
                           <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums shrink-0">
                             {formatINR(variant ? variant.price : p.price)}
-                            <span className="font-sans text-xs font-normal text-slate-500">/{variant ? variant.pack_size : p.unit}</span>
+                            <span className="font-sans text-xs font-normal text-slate-500">
+                              {' '}/ {variant ? variant.pack_size : formatSellingUnit(p)} packet
+                            </span>
                           </span>
                         </div>
                         <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-500">{p.description}</p>
@@ -1178,39 +1424,48 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               <div className="mt-8 space-y-5">
                 {myOrders.map((ord) => {
                   const stageIdx = getOrderStepIndex(ord.order_status);
-                  const isRejected =
-                    ord.payment_status === 'Rejected' || ord.order_status === 'Payment Rejected';
-                  const needsProof =
-                    !ord.payment_verified &&
-                    isManualUpiMethod(ord.payment_method) &&
-                    ord.order_status === 'Awaiting Payment';
+                  const isPaid =
+                    ord.payment_verified &&
+                    (ord.payment_status === 'Paid' ||
+                      ord.payment_status === 'Approved' ||
+                      ord.payment_status === 'Collected' ||
+                      ord.payment_status === 'Successful');
                   return (
                     <article key={ord.id} className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
                       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
                         <div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
-                              {ord.order_id || 'Unconfirmed Attempt'}
+                              {ord.order_id || 'Order'}
                             </span>
                             <span className="text-xs text-slate-400">·</span>
                             <span className="text-xs text-slate-500">{formatDate(ord.created_at)}</span>
-                            {isManualUpiMethod(ord.payment_method) && (
-                              <>
-                                <span className="text-xs text-slate-400">·</span>
-                                <span className="text-xs font-medium text-emerald-800">Manual UPI QR</span>
-                              </>
-                            )}
+                            <span className="text-xs text-slate-400">·</span>
+                            <span className="text-xs font-medium text-emerald-800">
+                              {isManualUpiMethod(ord.payment_method) ? 'UPI QR' : 'COD (Legacy)'}
+                            </span>
+                            <span className="text-xs text-slate-400">·</span>
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700">
+                              {ord.fulfillment_type === 'pickup' ? (
+                                <>
+                                  <Store className="h-3.5 w-3.5 text-amber-700" />
+                                  Store Pickup
+                                </>
+                              ) : (
+                                <>
+                                  <MapPin className="h-3.5 w-3.5 text-emerald-700" />
+                                  Delivery
+                                </>
+                              )}
+                            </span>
                           </div>
+                          {ord.fulfillment_type !== 'pickup' && ord.delivery_address && (
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Deliver to: <span className="font-medium text-slate-700">{ord.delivery_address}</span>
+                            </p>
+                          )}
                           <div className="mt-1.5 flex flex-wrap items-center gap-4">
-                            <StatusText
-                              status={
-                                ord.payment_status === 'Approved' || ord.payment_status === 'Paid'
-                                  ? 'Payment Approved'
-                                  : ord.payment_status === 'Rejected'
-                                  ? 'Payment Rejected'
-                                  : ord.payment_status
-                              }
-                            />
+                            <StatusText status={ord.payment_status} />
                             <StatusText status={ord.order_status} />
                           </div>
                           {(ord.status_updated_at || ord.updated_at) && (
@@ -1228,108 +1483,44 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                           <span className="font-display text-xl font-bold text-slate-900 tabular-nums">
                             {formatINR(ord.total_amount)}
                           </span>
-                          {ord.payment_proof_id && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setViewingProof({
-                                  id: ord.payment_proof_id!,
-                                  title: `Order ${ord.order_id} Payment Proof`,
-                                  utr: ord.utr_number,
-                                })
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              <Eye className="h-3.5 w-3.5" />
-                              View Proof
-                            </button>
-                          )}
-                          {(isRejected || needsProof) && (
-                            <button
-                              type="button"
-                              onClick={() => openProofSubmissionModal('normal', ord, isRejected)}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
-                            >
-                              <Upload className="h-3.5 w-3.5" />
-                              {isRejected ? 'Upload New Proof' : 'Pay via UPI QR'}
-                            </button>
-                          )}
-                          {ord.payment_verified && (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmedOrder(ord)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              <Printer className="h-3.5 w-3.5" />
-                              Receipt
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => setConfirmedOrder(ord)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            Receipt
+                          </button>
                         </div>
                       </div>
 
-                      {ord.payment_verified &&
-                        (ord.payment_status === 'Paid' ||
-                          ord.payment_status === 'Approved' ||
-                          ord.payment_status === 'Successful') && (
-                          <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4">
-                            <div className="flex flex-wrap items-start gap-3">
-                              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
-                              <div className="min-w-0 flex-1">
-                                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
-                                  PAYMENT APPROVED
-                                </p>
-                                <p className="mt-0.5 font-display text-base font-bold text-emerald-950">
-                                  YOUR ORDER IS CONFIRMED!
-                                </p>
-                                <p className="mt-1 text-xs leading-relaxed text-emerald-900">
-                                  Your payment has been successfully verified by our admin. Your order is now confirmed and will be prepared shortly.
-                                </p>
-                                <div className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-emerald-900">
-                                  <span>
-                                    Order ID: <strong className="font-mono">{ord.order_id}</strong>
-                                  </span>
-                                  <span>
-                                    Payment: <strong className="font-mono">{formatINR(ord.total_amount)} (PAID / APPROVED)</strong>
-                                  </span>
-                                  <span>
-                                    Status: <strong>{ord.order_status.toUpperCase()}</strong>
-                                  </span>
-                                  {ord.approved_at && (
-                                    <span>
-                                      Verified: <strong>{formatDateTime(ord.approved_at)}</strong>
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
+                      {isPaid && (
+                        <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4">
+                          <div className="flex flex-wrap items-start gap-3">
+                            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+                                PAYMENT RECORDED
+                              </p>
+                              <p className="mt-0.5 font-display text-base font-bold text-emerald-950">
+                                {formatINR(ord.total_amount)} ({ord.payment_status.toUpperCase()})
+                              </p>
                             </div>
                           </div>
-                        )}
+                        </div>
+                      )}
 
-                      {(ord.utr_number || ord.payment_submitted_at || isRejected) && (
-                        <div className="mt-3 space-y-2 border-b border-slate-100 pb-3 text-xs">
-                          <div className="flex flex-wrap gap-x-6 gap-y-1 text-slate-600">
-                            {ord.utr_number && (
-                              <span>
-                                UTR: <strong className="font-mono text-slate-900">{ord.utr_number}</strong>
-                              </span>
-                            )}
-                            {ord.payment_submitted_at && (
-                              <span>
-                                Proof Submitted: <strong className="text-slate-900">{formatDateTime(ord.payment_submitted_at)}</strong>
-                              </span>
-                            )}
-                            <span>
-                              Amount: <strong className="font-mono text-slate-900 tabular-nums">{formatINR(ord.total_amount)}</strong>
-                            </span>
-                          </div>
-                          {isRejected && ord.payment_rejection_reason && (
-                            <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800">
-                              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                              <span>
-                                <strong>Rejection reason:</strong> {ord.payment_rejection_reason}
-                              </span>
-                            </div>
-                          )}
+                      {ord.utr_number && (
+                        <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 border-b border-slate-100 pb-3 text-xs text-slate-600">
+                          <span>
+                            UTR: <strong className="font-mono text-slate-900">{ord.utr_number}</strong>
+                          </span>
+                          <span>
+                            Payment Status: <strong className="text-slate-900">{ord.payment_status}</strong>
+                          </span>
+                          <span>
+                            Amount: <strong className="font-mono text-slate-900 tabular-nums">{formatINR(ord.total_amount)}</strong>
+                          </span>
                         </div>
                       )}
 
@@ -1337,7 +1528,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                         <table className="w-full text-left text-xs">
                           <thead className="border-b border-slate-100 bg-slate-50 text-[11px] font-semibold text-slate-500">
                             <tr>
-                              <th className="px-3 py-2">Variant ID</th>
+                              <th className="px-3 py-2">Product ID</th>
                               <th className="px-3 py-2">Product</th>
                               <th className="px-3 py-2">Pack Size</th>
                               <th className="px-3 py-2 text-right">Qty</th>
@@ -1347,8 +1538,8 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                           <tbody className="divide-y divide-slate-100">
                             {ord.items.map((item) => (
                               <tr key={item.id}>
-                                <td className="px-3 py-2 font-mono font-semibold text-emerald-800 tabular-nums">
-                                  {item.variant_code ? `#${item.variant_code}` : '—'}
+                                <td className="px-3 py-2 font-mono font-semibold text-emerald-800 tabular-nums whitespace-nowrap">
+                                  {item.product_code || (item.variant_code ? `#${item.variant_code}` : '—')}
                                 </td>
                                 <td className="px-3 py-2 font-medium text-slate-800">{item.product_name}</td>
                                 <td className="px-3 py-2 text-slate-600">{item.pack_size || item.unit}</td>
@@ -1478,32 +1669,6 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                               {formatINR(pre.total_amount)}
                             </p>
                           </div>
-                          {pre.payment_proof_id && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setViewingProof({
-                                  id: pre.payment_proof_id!,
-                                  title: `Pre-Order ${displayRef} Payment Proof`,
-                                  utr: pre.utr_number,
-                                })
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              <Eye className="h-3.5 w-3.5" />
-                              View Proof
-                            </button>
-                          )}
-                          {(isRejected || needsManualProof) && (
-                            <button
-                              type="button"
-                              onClick={() => openProofSubmissionModal('preorder', pre, isRejected)}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-900"
-                            >
-                              <Upload className="h-3.5 w-3.5" />
-                              {isRejected ? 'Upload New Proof' : 'Pay via UPI QR'}
-                            </button>
-                          )}
                           {pre.payment_verified && pre.pre_order_id && (
                             <button
                               type="button"
@@ -1788,8 +1953,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100">
+                  {hasCartIssues && (
+                    <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                      <span>
+                        Some saved items in your cart have changed stock or availability. Please remove or adjust them before checkout.
+                      </span>
+                    </div>
+                  )}
                   {cart.map((item) => (
-                    <div key={item.variant.id} className="flex items-center gap-4 py-4">
+                    <div key={item.product.id} className="flex items-start gap-4 py-4">
                       <VegetableVisual
                         src={item.variant.image_url || item.product.image_url}
                         name={item.product.product_name}
@@ -1798,16 +1971,21 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-semibold text-slate-900">{item.product.product_name}</p>
                         <p className="font-mono text-[11px] font-semibold text-emerald-800">
-                          Variant #{item.variant.variant_code} · {item.variant.pack_size}
+                          {item.product.product_code ? `Product ID: ${item.product.product_code}` : `ID #${item.variant.variant_code}`} · {item.variant.pack_size}
                         </p>
                         <p className="font-mono text-xs text-slate-500 tabular-nums">
                           {formatINR(item.variant.price)} / pack
                         </p>
+                        {item.unavailableReason && (
+                          <p className="mt-1 rounded bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700">
+                            {item.unavailableReason}
+                          </p>
+                        )}
                         <div className="mt-2 flex items-center gap-2">
                           <div className="flex items-center rounded border border-slate-200">
                             <button
                               type="button"
-                              onClick={() => updateCartQty(item.variant.id, item.quantity - 1)}
+                              onClick={() => updateCartQty(item.product.id, item.quantity - 1)}
                               className="px-2 py-1 text-slate-600"
                             >
                               <Minus className="h-3 w-3" />
@@ -1815,7 +1993,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                             <span className="w-6 text-center font-mono text-xs tabular-nums">{item.quantity}</span>
                             <button
                               type="button"
-                              onClick={() => updateCartQty(item.variant.id, item.quantity + 1)}
+                              onClick={() => updateCartQty(item.product.id, item.quantity + 1)}
                               className="px-2 py-1 text-slate-600"
                             >
                               <Plus className="h-3 w-3" />
@@ -1823,7 +2001,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                           </div>
                           <button
                             type="button"
-                            onClick={() => updateCartQty(item.variant.id, 0)}
+                            onClick={() => updateCartQty(item.product.id, 0)}
                             className="text-slate-400 hover:text-rose-600"
                             aria-label="Remove item"
                           >
@@ -1849,17 +2027,11 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!user || user.role !== 'customer') {
-                      setCartOpen(false);
-                      onRequireAuth('customer', 'login');
-                    } else {
-                      setCheckoutOpen(true);
-                    }
-                  }}
-                  className="mt-4 w-full rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-800"
+                  disabled={hasCartIssues}
+                  onClick={openCheckoutModal}
+                  className="mt-4 w-full rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Proceed to Checkout
+                  {hasCartIssues ? 'Resolve Cart Items to Continue' : 'Proceed to Checkout'}
                 </button>
               </div>
             )}
@@ -1913,10 +2085,10 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               </dl>
               <div className="divide-y divide-slate-100 text-sm">
                 {cart.map((c) => (
-                  <div key={c.variant.id} className="flex items-start justify-between gap-3 py-2">
+                  <div key={c.product.id} className="flex items-start justify-between gap-3 py-2">
                     <span className="min-w-0">
                       <span className="mr-1.5 font-mono text-[11px] font-bold text-emerald-800">
-                        #{c.variant.variant_code}
+                        {c.product.product_code ? `[${c.product.product_code}]` : `#${c.variant.variant_code}`}
                       </span>
                       {c.product.product_name} ({c.variant.pack_size}) × {c.quantity} pack{c.quantity === 1 ? '' : 's'}
                     </span>
@@ -1924,77 +2096,186 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
                   </div>
                 ))}
               </div>
-              <div className="space-y-3 border-t border-slate-100 pt-3">
+              <div className="space-y-4 border-t border-slate-100 pt-3">
+                {/* Fulfillment Type: Delivery vs Pickup */}
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Delivery Address (optional for pickup)</label>
-                  <textarea
-                    rows={2}
-                    value={checkoutAddress}
-                    onChange={(e) => setCheckoutAddress(e.target.value)}
-                    placeholder="Enter delivery address or leave blank for store pickup"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs outline-none focus:border-emerald-700"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Delivery / Packing Instructions</label>
-                  <input
-                    type="text"
-                    value={checkoutInstructions}
-                    onChange={(e) => setCheckoutInstructions(e.target.value)}
-                    placeholder="e.g. Call on arrival, firm tomatoes"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs outline-none focus:border-emerald-700"
-                  />
-                </div>
-                <div>
-                  <p className="mb-1.5 text-xs font-medium text-slate-700">Payment Method</p>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <p className="mb-1.5 text-xs font-medium text-slate-700">Order Fulfillment</p>
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() => setCheckoutMethod('manual_upi')}
-                      className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
-                        checkoutMethod === 'manual_upi'
+                      onClick={() => setFulfillmentType('delivery')}
+                      className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+                        fulfillmentType === 'delivery'
                           ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
                           : 'border-slate-200 text-slate-600 hover:bg-slate-50'
                       }`}
                     >
-                      <span className="block font-semibold">Manual UPI QR</span>
-                      <span className="text-[11px] opacity-80">GPay, PhonePe, Paytm</span>
+                      <MapPin className="h-4 w-4 shrink-0" />
+                      <span>
+                        <span className="block font-semibold">Delivery</span>
+                        <span className="text-[11px] opacity-80">Deliver to address</span>
+                      </span>
                     </button>
                     <button
                       type="button"
-                      disabled={settings?.cod_enabled === false}
-                      onClick={() => setCheckoutMethod('cod')}
-                      className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors disabled:opacity-40 ${
-                        checkoutMethod === 'cod'
+                      onClick={() => setFulfillmentType('pickup')}
+                      className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+                        fulfillmentType === 'pickup'
                           ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
                           : 'border-slate-200 text-slate-600 hover:bg-slate-50'
                       }`}
                     >
-                      <span className="block font-semibold">Cash on Delivery</span>
-                      <span className="text-[11px] opacity-80">Pay on collection</span>
+                      <Store className="h-4 w-4 shrink-0" />
+                      <span>
+                        <span className="block font-semibold">Pickup</span>
+                        <span className="text-[11px] opacity-80">Collect at store</span>
+                      </span>
                     </button>
+                  </div>
+                </div>
+
+                {fulfillmentType === 'delivery' ? (
+                  <div>
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                      <label htmlFor="checkout-address-input" className="text-xs font-medium text-slate-700">
+                        Delivery Address <span className="text-rose-600">*</span>
+                      </label>
+                      {checkoutAddress.trim() !== DEFAULT_DELIVERY_ADDRESS && (
+                        <button
+                          type="button"
+                          onClick={() => setCheckoutAddress(DEFAULT_DELIVERY_ADDRESS)}
+                          className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                        >
+                          Use {DEFAULT_DELIVERY_ADDRESS}
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      id="checkout-address-input"
+                      rows={2}
+                      required
+                      value={checkoutAddress}
+                      onChange={(e) => setCheckoutAddress(e.target.value)}
+                      placeholder={DEFAULT_DELIVERY_ADDRESS}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs outline-none focus:border-emerald-700"
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Changes here apply to this order only and will not overwrite your saved profile address.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-950">
+                    <p className="font-semibold">Store Pickup Selected (No delivery address required)</p>
+                    <p className="mt-0.5 text-[11px] text-amber-900">
+                      {settings?.store_address || DEFAULT_DELIVERY_ADDRESS}
+                      {settings?.pickup_hours ? ` · ${settings.pickup_hours}` : ''}
+                    </p>
+                  </div>
+                )}
+
+                {/* UPI QR Payment (Only active payment method) */}
+                <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-semibold text-emerald-950">Payment Method: UPI QR</p>
+                    <span className="font-mono text-xs font-bold text-emerald-900 tabular-nums">
+                      Pay {formatINR(checkoutPayableTotal)}
+                    </span>
+                  </div>
+                  <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
+                    <div className="flex h-36 w-36 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-2">
+                      {upiSettings?.qr_image_url ? (
+                        <img
+                          src={upiSettings.qr_image_url}
+                          alt="Shop UPI QR Code"
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-contain"
+                        />
+                      ) : (
+                        <div className="text-center text-[11px] text-slate-400">
+                          <QrCode className="mx-auto mb-1 h-8 w-8" />
+                          QR not uploaded yet
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-2 text-xs">
+                      <p className="font-semibold text-emerald-950">
+                        {upiSettings?.display_name || settings?.store_name || 'FreshHarvest Market'}
+                      </p>
+                      {upiSettings?.upi_id && (
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5">
+                          <span className="truncate font-mono text-[11px] font-semibold text-slate-800">
+                            {upiSettings.upi_id}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCopyUpiId}
+                            className="ml-auto inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            {upiCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                            {upiCopied ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                      )}
+                      <p className="text-[11px] leading-relaxed text-emerald-900">
+                        {upiSettings?.instructions ||
+                          `Scan the QR code and pay ${formatINR(checkoutPayableTotal)} using GPay, PhonePe, or Paytm, then enter your UTR number below. No screenshot upload needed.`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="checkout-utr-input" className="mb-1 block text-xs font-semibold text-slate-800">
+                      UTR / Transaction Reference Number <span className="text-rose-600">*</span>
+                    </label>
+                    <input
+                      id="checkout-utr-input"
+                      type="text"
+                      required
+                      value={checkoutUtr}
+                      onChange={(e) => {
+                        setCheckoutUtr(e.target.value);
+                        if (checkoutUtrError) setCheckoutUtrError(null);
+                      }}
+                      placeholder="e.g. 423198765432"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm uppercase tracking-wide outline-none focus:border-emerald-700"
+                    />
+                    {checkoutUtrError && (
+                      <p className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>{checkoutUtrError}</span>
+                      </p>
+                    )}
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Your order will be confirmed immediately with payment marked <strong>UTR Submitted / Unverified</strong>.
+                    </p>
                   </div>
                 </div>
               </div>
             </div>
-            <div className="shrink-0 space-y-3 border-t border-slate-200 bg-white px-5 py-4 sm:px-6">
+            <div className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white px-5 py-4 sm:px-6">
+              {checkoutDeliveryCharge > 0 && (
+                <div className="flex items-center justify-between text-xs text-slate-600">
+                  <span>Items {formatINR(cartTotal)} + Delivery {formatINR(checkoutDeliveryCharge)}</span>
+                  <span className="font-mono tabular-nums">{formatINR(checkoutPayableTotal)}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-slate-700">Payable Total</span>
+                <span className="text-sm font-medium text-slate-700">
+                  Payable Total ({fulfillmentType === 'pickup' ? 'Pickup' : 'Delivery'})
+                </span>
                 <span className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-                  {formatINR(cartTotal)}
+                  {formatINR(checkoutPayableTotal)}
                 </span>
               </div>
               <button
                 type="button"
-                disabled={actionBusy}
+                disabled={actionBusy || hasCartIssues}
                 onClick={startNormalCheckout}
                 className="w-full rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
               >
                 {actionBusy
                   ? 'Placing order…'
-                  : checkoutMethod === 'cod'
-                  ? `Place Order (${formatINR(cartTotal)} COD)`
-                  : `Pay ${formatINR(cartTotal)} via UPI QR`}
+                  : `Confirm Order with UTR (${formatINR(checkoutPayableTotal)})`}
               </button>
             </div>
           </div>
@@ -2169,18 +2450,22 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               <div className="flex flex-col p-6">
                 <div className="flex items-start justify-between">
                   <p className="text-xs text-slate-500">
-                    {catNameMap.get(detailProduct.category_id)} · {detailProduct.product_code}
-                    {dpVariant && <span className="ml-1 font-mono font-bold text-emerald-800">· ID #{dpVariant.variant_code}</span>}
+                    {catNameMap.get(detailProduct.category_id)}
                   </p>
                   <button type="button" onClick={() => setDetailProduct(null)} className="text-slate-400 hover:text-slate-700">
                     <X className="h-5 w-5" />
                   </button>
                 </div>
                 <h2 className="mt-2 font-display text-2xl font-bold text-slate-900">{detailProduct.product_name}</h2>
+                {detailProduct.product_code && (
+                  <p className="mt-1 font-mono text-xs font-semibold text-emerald-800">
+                    Product ID: {detailProduct.product_code}
+                  </p>
+                )}
                 <p className="mt-1 font-mono text-lg font-bold text-emerald-800 tabular-nums">
                   {formatINR(dpVariant ? dpVariant.price : detailProduct.price)}{' '}
                   <span className="font-sans text-xs font-normal text-slate-500">
-                    per {dpVariant ? dpVariant.pack_size : detailProduct.unit}
+                    per {dpVariant ? dpVariant.pack_size : formatSellingUnit(detailProduct)} packet
                   </span>
                 </p>
                 <p className="mt-3 text-sm leading-relaxed text-slate-600">{detailProduct.description}</p>
@@ -2229,38 +2514,7 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
         );
       })()}
 
-      {/* Manual UPI QR Code Payment Modal */}
-      {manualUpiSession && user && (
-        <ManualUpiPaymentModal
-          session={manualUpiSession}
-          user={user}
-          onSubmitted={(res) => {
-            const kind = manualUpiSession.kind;
-            if (kind === 'normal' && !manualUpiSession.isResubmit) {
-              setCart([]);
-            }
-            showToast('ok', res.message);
-          }}
-          onClose={() => {
-            const kind = manualUpiSession.kind;
-            setManualUpiSession(null);
-            if (tab === 'home' || tab === 'vegetables' || tab === 'preorder') {
-              setTab(kind === 'preorder' ? 'preorders' : 'orders');
-            }
-            loadMyRecords();
-          }}
-        />
-      )}
 
-      {/* Authenticated Private Payment Proof Viewer */}
-      {viewingProof && (
-        <PaymentProofViewerModal
-          submissionId={viewingProof.id}
-          title={viewingProof.title}
-          utrNumber={viewingProof.utr}
-          onClose={() => setViewingProof(null)}
-        />
-      )}
 
       {/* Razorpay Payment Modal (ready for future live keys) */}
       {paymentSession && (
@@ -2317,13 +2571,22 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
             <p className="mt-1 text-xs text-slate-500">
               {confirmedOrder.customer_name} ({confirmedOrder.customer_id}) · {formatDate(confirmedOrder.created_at)}
             </p>
+            <p className="mt-1.5 text-xs font-medium text-slate-700">
+              Fulfillment:{' '}
+              <strong>
+                {confirmedOrder.fulfillment_type === 'pickup' ? 'Store Pickup' : 'Delivery'}
+              </strong>
+              {confirmedOrder.fulfillment_type !== 'pickup' && confirmedOrder.delivery_address
+                ? ` — ${confirmedOrder.delivery_address}`
+                : ''}
+            </p>
             <div className="mt-5 divide-y divide-slate-100 border-y border-slate-200 text-sm">
               {confirmedOrder.items.map((item) => (
                 <div key={item.id} className="flex justify-between py-2.5">
                   <span>
-                    {item.variant_code && (
+                    {(item.product_code || item.variant_code) && (
                       <span className="mr-1.5 font-mono text-xs font-bold text-emerald-800">
-                        #{item.variant_code}
+                        {item.product_code ? `[${item.product_code}]` : `#${item.variant_code}`}
                       </span>
                     )}
                     {item.product_name} ({item.pack_size || item.unit}) × {item.quantity}
@@ -2333,11 +2596,16 @@ export const CustomerPortal: React.FC<CustomerPortalProps> = ({
               ))}
             </div>
             <div className="mt-4 flex items-center justify-between">
-              <span className="text-sm font-medium text-slate-700">Total Paid</span>
+              <span className="text-sm font-medium text-slate-700">Order Total</span>
               <span className="font-display text-xl font-bold text-slate-900 tabular-nums">
                 {formatINR(confirmedOrder.total_amount)}
               </span>
             </div>
+            {confirmedOrder.utr_number && (
+              <p className="mt-2 text-xs text-slate-600">
+                UTR: <strong className="font-mono text-slate-900">{confirmedOrder.utr_number}</strong>
+              </p>
+            )}
             <div className="mt-3 flex flex-wrap gap-4 text-xs">
               <StatusText status={confirmedOrder.payment_status} />
               <StatusText status={confirmedOrder.order_status} />
