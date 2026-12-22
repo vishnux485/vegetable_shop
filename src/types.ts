@@ -5,6 +5,7 @@ export type SellingUnitMeasurement = 'gram' | 'kg' | 'bunch' | 'packet';
 
 export interface Profile {
   id: string;
+  username?: string;
   full_name: string;
   email: string;
   mobile_number: string;
@@ -18,6 +19,7 @@ export interface CustomerRecord {
   id: string;
   profile_id: string;
   customer_id: string; // e.g., USR1001
+  username?: string;
   full_name: string;
   mobile_number: string;
   email: string;
@@ -30,6 +32,7 @@ export interface ShopkeeperRecord {
   id: string;
   profile_id: string;
   shopkeeper_id: string; // e.g., SHP1001
+  username?: string;
   full_name: string;
   email: string;
   mobile_number: string;
@@ -521,6 +524,7 @@ export interface StoreSettings {
 
 export interface AuthSessionUser {
   id: string;
+  username?: string;
   full_name: string;
   email: string;
   mobile_number: string;
@@ -529,6 +533,12 @@ export interface AuthSessionUser {
   status: AccountStatus;
   customer_id?: string;
   shopkeeper_id?: string;
+}
+
+export interface StockReservationInfo {
+  reservationId: string;
+  expiresAt: string;
+  ttlMs: number;
 }
 
 export interface PersistedCartItem {

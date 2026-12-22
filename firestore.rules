@@ -109,9 +109,10 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     function isValidAdmin(data) {
       return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'fullName', 'phoneNumber', 'role', 'accountStatus', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'username', 'fullName', 'phoneNumber', 'role', 'accountStatus', 'createdAt']) &&
         isValidId(data.uid) &&
         data.email is string && data.email.size() <= 200 &&
+        (!('username' in data) || (data.username is string && data.username.size() >= 3 && data.username.size() <= 32)) &&
         (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 120)) &&
         (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32)) &&
         (!('role' in data) || data.role == 'admin') &&
@@ -121,11 +122,12 @@ service cloud.firestore {
 
     function isValidShopkeeper(data) {
       return data.keys().hasAll(['uid', 'shopkeeperId', 'fullName', 'email', 'status', 'ordersProcessed', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'shopkeeperId', 'fullName', 'email', 'mobileNumber', 'status', 'ordersProcessed', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'shopkeeperId', 'fullName', 'email', 'username', 'mobileNumber', 'status', 'ordersProcessed', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         isValidId(data.shopkeeperId) &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
         data.email is string && data.email.size() <= 200 &&
+        (!('username' in data) || (data.username is string && data.username.size() >= 3 && data.username.size() <= 32)) &&
         (!('mobileNumber' in data) || (data.mobileNumber is string && data.mobileNumber.size() <= 32)) &&
         data.status in ['active', 'inactive'] &&
         data.ordersProcessed is int && data.ordersProcessed >= 0 &&
@@ -135,11 +137,12 @@ service cloud.firestore {
 
     function isValidUser(data, uid) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'mobileNumber', 'role', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'fullName', 'email', 'mobileNumber', 'address', 'role', 'status', 'customerId', 'shopkeeperId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'fullName', 'email', 'username', 'mobileNumber', 'address', 'role', 'status', 'customerId', 'shopkeeperId', 'createdAt', 'updatedAt']) &&
         data.uid == uid &&
         isValidId(data.uid) &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
         data.email is string && data.email.size() <= 200 &&
+        (!('username' in data) || (data.username is string && data.username.size() >= 3 && data.username.size() <= 32)) &&
         data.mobileNumber is string && data.mobileNumber.size() <= 32 &&
         (!('address' in data) || (data.address is string && data.address.size() <= 500)) &&
         data.role in ['customer', 'shopkeeper', 'admin'] &&
@@ -946,6 +949,25 @@ service cloud.firestore {
       allow list: if false;
       allow create, update: if isValidId(uid) && isOwner(uid) && isValidCart(incoming(), uid) && incoming().updatedAt == request.time;
       allow delete: if isValidId(uid) && isOwner(uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // Private Username Uniqueness Index (Admin SDK server-side ONLY)
+    // -------------------------------------------------------------------------
+    match /usernames/{username} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Checkout Stock Reservations (10-min TTL; Admin SDK writes ONLY)
+    // -------------------------------------------------------------------------
+    match /stockReservations/{reservationId} {
+      allow get: if isValidId(reservationId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.customerUid == request.auth.uid)
+      );
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
     }
   }
 }

@@ -15,10 +15,11 @@ import {
 import { extractFriendlyError } from '../lib/firebase';
 import {
   AdminRegistrationError,
-  loginWithPortal,
+  checkAdminUsernameAvailability,
+  forgotPasswordByUsername,
+  loginWithUsername,
   registerAdminAccount,
-  registerCustomerAccount,
-  sendResetPassword,
+  registerCustomerWithUsername,
 } from '../lib/firestoreService';
 import type { AuthSessionUser, UserRole } from '../types';
 
@@ -33,6 +34,7 @@ interface AuthViewProps {
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const USERNAME_PATTERN = /^[a-z0-9._-]{3,32}$/;
 
 function getPasswordChecks(pw: string) {
   return [
@@ -61,12 +63,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
     resolveInitialMode(portal, initialMode)
   );
   const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [adminCode, setAdminCode] = useState('');
-  const [rememberEmail, setRememberEmail] = useState(true);
+  const [rememberUsername, setRememberUsername] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showAdminCode, setShowAdminCode] = useState(false);
@@ -74,14 +77,22 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [duplicateEmailPrompt, setDuplicateEmailPrompt] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
+  const [usernameStatus, setUsernameStatus] = useState<
+    | { state: 'idle' }
+    | { state: 'checking' }
+    | { state: 'available'; username: string; message: string }
+    | { state: 'taken'; username: string; message: string }
+    | { state: 'error'; message: string }
+  >({ state: 'idle' });
   const submitLockRef = useRef(false);
-  const emailInputRef = useRef<HTMLInputElement | null>(null);
+  const usernameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setError(null);
     setInfo(null);
     setDuplicateEmailPrompt(false);
     setAdminCode('');
+    setUsernameStatus({ state: 'idle' });
     if (portal === 'shopkeeper') {
       setMode('login');
     } else if (portal === 'admin' && mode === 'register') {
@@ -89,8 +100,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
     } else if (portal === 'customer' && mode === 'register-admin') {
       setMode('login');
     }
-    const savedEmail = localStorage.getItem(`fh_last_email_${portal}`);
-    if (savedEmail) setEmail(savedEmail);
+    const savedUsername = localStorage.getItem(`sfc_last_username_${portal}`);
+    if (savedUsername) setUsername(savedUsername);
   }, [portal]);
 
   const passwordChecks = getPasswordChecks(password);
@@ -101,9 +112,43 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setError(null);
     setInfo(null);
     setDuplicateEmailPrompt(false);
+    setUsernameStatus({ state: 'idle' });
     setAdminCode('');
     setPassword('');
     setConfirmPassword('');
+  };
+
+  const handleCheckAdminUsername = async () => {
+    const cleaned = username.trim().toLowerCase();
+    if (!USERNAME_PATTERN.test(cleaned) || cleaned.includes('..')) {
+      setUsernameStatus({
+        state: 'error',
+        message:
+          'Username must be 3–32 characters using lowercase letters, numbers, dot (.), hyphen (-), or underscore (_).',
+      });
+      return;
+    }
+    if (!adminCode.trim()) {
+      setUsernameStatus({
+        state: 'error',
+        message: 'Enter your Admin Registration Code below first to check username availability.',
+      });
+      return;
+    }
+    setUsernameStatus({ state: 'checking' });
+    try {
+      const result = await checkAdminUsernameAvailability(cleaned, adminCode.trim());
+      setUsernameStatus(
+        result.available
+          ? { state: 'available', username: result.username, message: result.message }
+          : { state: 'taken', username: result.username, message: result.message }
+      );
+    } catch (err) {
+      setUsernameStatus({
+        state: 'error',
+        message: extractFriendlyError(err, 'Could not verify username availability.'),
+      });
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -114,17 +159,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setDuplicateEmailPrompt(false);
 
     if (mode === 'forgot') {
-      if (!EMAIL_PATTERN.test(email.trim())) {
-        setError('Please enter a valid email address.');
+      const cleanedUser = username.trim().toLowerCase();
+      if (!USERNAME_PATTERN.test(cleanedUser)) {
+        setError('Please enter your username (3–32 characters: lowercase letters, numbers, ., -, or _).');
         return;
       }
       submitLockRef.current = true;
       setLoading(true);
       try {
-        await sendResetPassword(email);
-        setInfo('Password reset link sent. Please check your inbox (and spam folder).');
+        const msg = await forgotPasswordByUsername(cleanedUser);
+        setInfo(msg);
       } catch (err) {
-        setError(extractFriendlyError(err, 'Unable to send reset email.'));
+        setError(extractFriendlyError(err, 'Unable to process password reset request.'));
       } finally {
         submitLockRef.current = false;
         setLoading(false);
@@ -134,12 +180,23 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
     if (mode === 'register-admin') {
       const trimmedName = fullName.trim();
+      const trimmedUsername = username.trim().toLowerCase();
       const trimmedEmail = email.trim().toLowerCase();
       const trimmedPhone = mobile.trim();
       const phoneDigits = trimmedPhone.replace(/\D/g, '');
 
       if (trimmedName.length < 2) {
         setError('Please enter your full name (at least 2 characters).');
+        return;
+      }
+      if (!USERNAME_PATTERN.test(trimmedUsername) || trimmedUsername.includes('..')) {
+        setError(
+          'Username must be 3–32 characters using only lowercase letters, numbers, dot (.), hyphen (-), or underscore (_), without consecutive dots.'
+        );
+        return;
+      }
+      if (usernameStatus.state === 'taken' && usernameStatus.username === trimmedUsername) {
+        setError(usernameStatus.message);
         return;
       }
       if (!EMAIL_PATTERN.test(trimmedEmail)) {
@@ -168,8 +225,26 @@ export const AuthView: React.FC<AuthViewProps> = ({
       submitLockRef.current = true;
       setLoading(true);
       try {
+        // Validate username availability on the server before attempting registration
+        const availability = await checkAdminUsernameAvailability(trimmedUsername, adminCode.trim());
+        if (!availability.available) {
+          setUsernameStatus({
+            state: 'taken',
+            username: availability.username,
+            message: availability.message,
+          });
+          setError(availability.message);
+          return;
+        }
+        setUsernameStatus({
+          state: 'available',
+          username: availability.username,
+          message: availability.message,
+        });
+
         const signedIn = await registerAdminAccount({
           fullName: trimmedName,
+          username: trimmedUsername,
           email: trimmedEmail,
           phoneNumber: trimmedPhone,
           password,
@@ -177,12 +252,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
           adminRegistrationCode: adminCode.trim(),
         });
         setAdminCode('');
-        if (rememberEmail && trimmedEmail) {
-          localStorage.setItem('fh_last_email_admin', trimmedEmail);
+        if (rememberUsername && trimmedUsername) {
+          localStorage.setItem('sfc_last_username_admin', trimmedUsername);
         }
         onSuccess(signedIn);
       } catch (err) {
-        if (err instanceof AdminRegistrationError && (err.code === 'EMAIL_ALREADY_EXISTS' || err.status === 409)) {
+        if (err instanceof AdminRegistrationError && err.code === 'USERNAME_TAKEN') {
+          setUsernameStatus({
+            state: 'taken',
+            username: trimmedUsername,
+            message: err.message,
+          });
+          setError(err.message);
+        } else if (err instanceof AdminRegistrationError && (err.code === 'EMAIL_ALREADY_EXISTS' || err.status === 409)) {
           setDuplicateEmailPrompt(true);
           setError(err.message);
         } else {
@@ -196,12 +278,28 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
 
     if (mode === 'register') {
-      if (!EMAIL_PATTERN.test(email.trim())) {
-        setError('Please enter a valid email address.');
+      const trimmedUser = username.trim().toLowerCase();
+      const trimmedEmail = email.trim().toLowerCase();
+      if (!USERNAME_PATTERN.test(trimmedUser) || trimmedUser.includes('..')) {
+        setError('Username must be 3–32 characters using only lowercase letters, numbers, dot (.), hyphen (-), or underscore (_).');
+        return;
+      }
+      if (!EMAIL_PATTERN.test(trimmedEmail)) {
+        setError('Please enter a valid email address (for example: name@example.com).');
+        return;
+      }
+      if (password.length < 6) {
+        setError('Password must be at least 6 characters long.');
         return;
       }
       if (password !== confirmPassword) {
         setError('Passwords do not match.');
+        return;
+      }
+    } else if (mode === 'login') {
+      const trimmedUser = username.trim().toLowerCase();
+      if (!trimmedUser || !password) {
+        setError('Please enter both username and password.');
         return;
       }
     }
@@ -211,22 +309,23 @@ export const AuthView: React.FC<AuthViewProps> = ({
     try {
       let signedIn: AuthSessionUser;
       if (mode === 'register') {
-        signedIn = await registerCustomerAccount({
-          fullName,
-          mobileNumber: mobile,
-          email,
+        signedIn = await registerCustomerWithUsername({
+          fullName: fullName.trim(),
+          username: username.trim().toLowerCase(),
+          mobileNumber: mobile.trim(),
+          email: email.trim().toLowerCase(),
           password,
         });
       } else {
-        signedIn = await loginWithPortal(email, password, portal);
+        signedIn = await loginWithUsername(username.trim().toLowerCase(), password, portal);
       }
 
-      if (rememberEmail && email.trim()) {
-        localStorage.setItem(`fh_last_email_${portal}`, email.trim().toLowerCase());
+      if (rememberUsername && username.trim()) {
+        localStorage.setItem(`sfc_last_username_${portal}`, username.trim().toLowerCase());
       }
       onSuccess(signedIn);
     } catch (err) {
-      setError(extractFriendlyError(err, 'Authentication failed.'));
+      setError(extractFriendlyError(err, 'Invalid username or password.'));
     } finally {
       submitLockRef.current = false;
       setLoading(false);
@@ -260,46 +359,46 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const Icon = portalMeta.icon;
   const isAnyRegister = mode === 'register' || mode === 'register-admin';
 
-  const handleTopLeftLogin = () => {
+  const handleTopRightLogin = () => {
     setMode('login');
     setError(null);
     setInfo(null);
     setDuplicateEmailPrompt(false);
-    window.setTimeout(() => emailInputRef.current?.focus(), 0);
+    window.setTimeout(() => usernameInputRef.current?.focus(), 0);
   };
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Top Bar with Prominent Top-Left Login Button */}
+      {/* Top Bar with Sree Fresh Cuts brand left and Login button top-right */}
       <header className="sticky top-0 z-20 border-b border-slate-200/90 bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+            <Leaf className="h-5 w-5 text-emerald-700 shrink-0" />
+            <span>Sree Fresh Cuts</span>
+          </div>
+          <div className="flex items-center gap-4 shrink-0">
+            <div className="hidden items-center gap-4 text-xs font-medium text-slate-600 sm:flex">
+              {(['customer', 'shopkeeper', 'admin'] as UserRole[]).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => onSwitchPortal(p)}
+                  className={`capitalize underline-offset-4 transition-colors ${
+                    portal === p ? 'text-emerald-800 font-semibold underline' : 'hover:text-emerald-700'
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
-              onClick={handleTopLeftLogin}
+              onClick={handleTopRightLogin}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 whitespace-nowrap shrink-0"
             >
               <LogIn className="h-3.5 w-3.5" />
               <span>Login</span>
             </button>
-            <div className="flex items-center gap-1.5 font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
-              <Leaf className="h-5 w-5 text-emerald-700 shrink-0" />
-              <span>Sri Fresh Cuts</span>
-            </div>
-          </div>
-          <div className="hidden items-center gap-4 text-xs font-medium text-slate-600 sm:flex">
-            {(['customer', 'shopkeeper', 'admin'] as UserRole[]).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => onSwitchPortal(p)}
-                className={`capitalize underline-offset-4 transition-colors ${
-                  portal === p ? 'text-emerald-800 font-semibold underline' : 'hover:text-emerald-700'
-                }`}
-              >
-                {p}
-              </button>
-            ))}
           </div>
         </div>
       </header>
@@ -311,7 +410,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <Leaf className="h-6 w-6 text-emerald-300" />
-              <span className="font-display text-xl font-bold tracking-tight">Sri Fresh Cuts</span>
+              <span className="font-display text-xl font-bold tracking-tight">Sree Fresh Cuts</span>
             </div>
             <h2 className="mt-6 font-display text-3xl font-semibold leading-tight text-balance">
               Fresh produce from harvest table to pickup counter.
@@ -406,19 +505,75 @@ export const AuthView: React.FC<AuthViewProps> = ({
             )}
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Email Address</label>
-              <input
-                ref={emailInputRef}
-                type="email"
-                required
-                maxLength={200}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@example.com"
-                autoComplete="email"
-                className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
-              />
+              <label className="mb-1 block text-xs font-medium text-slate-700">Username</label>
+              <div className="flex gap-2">
+                <input
+                  ref={usernameInputRef}
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={32}
+                  value={username}
+                  onChange={(e) => {
+                    setUsername(e.target.value);
+                    if (usernameStatus.state !== 'idle') {
+                      setUsernameStatus({ state: 'idle' });
+                    }
+                  }}
+                  placeholder={mode === 'register-admin' ? 'e.g. store.admin' : 'e.g. arun.kumar'}
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
+                />
+                {mode === 'register-admin' && (
+                  <button
+                    type="button"
+                    disabled={usernameStatus.state === 'checking'}
+                    onClick={handleCheckAdminUsername}
+                    className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    {usernameStatus.state === 'checking' ? 'Checking…' : 'Check'}
+                  </button>
+                )}
+              </div>
+              {isAnyRegister && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  3–32 characters. Lowercase letters, numbers, dot (.), hyphen (-), or underscore (_). Case-insensitive uniqueness.
+                </p>
+              )}
+              {mode === 'register-admin' && usernameStatus.state === 'available' && (
+                <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{usernameStatus.message}</span>
+                </p>
+              )}
+              {mode === 'register-admin' &&
+                (usernameStatus.state === 'taken' || usernameStatus.state === 'error') && (
+                  <p className="mt-1 text-[11px] font-medium text-rose-700">{usernameStatus.message}</p>
+                )}
             </div>
+
+            {isAnyRegister && (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Email Address</label>
+                <input
+                  type="email"
+                  required
+                  maxLength={200}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@example.com"
+                  autoComplete="email"
+                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
+                />
+                {mode === 'register-admin' && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Used for Firebase Authentication and password recovery. You will sign in with your Username.
+                  </p>
+                )}
+              </div>
+            )}
 
             {mode !== 'forgot' && (
               <div>
@@ -506,7 +661,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     required
                     autoComplete="off"
                     value={adminCode}
-                    onChange={(e) => setAdminCode(e.target.value)}
+                    onChange={(e) => {
+                      setAdminCode(e.target.value);
+                      if (usernameStatus.state !== 'idle') {
+                        setUsernameStatus({ state: 'idle' });
+                      }
+                    }}
                     placeholder="Enter server-issued registration code"
                     className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-sm text-slate-900 outline-none transition-colors focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
                   />
@@ -530,11 +690,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <label className="flex items-center gap-2 text-slate-600">
                   <input
                     type="checkbox"
-                    checked={rememberEmail}
-                    onChange={(e) => setRememberEmail(e.target.checked)}
+                    checked={rememberUsername}
+                    onChange={(e) => setRememberUsername(e.target.checked)}
                     className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
                   />
-                  Remember email
+                  Remember username
                 </label>
                 <button
                   type="button"
@@ -579,7 +739,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}
               <span>
                 {loading
-                  ? 'Signing in…'
+                  ? mode === 'register-admin'
+                    ? 'Creating admin account…'
+                    : mode === 'register'
+                    ? 'Creating account…'
+                    : mode === 'forgot'
+                    ? 'Sending reset link…'
+                    : 'Signing in…'
                   : mode === 'register-admin'
                   ? 'Register Admin'
                   : mode === 'register'
@@ -615,6 +781,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   setPassword('');
                   setConfirmPassword('');
                   setAdminCode('');
+                  setUsername('');
+                  setUsernameStatus({ state: 'idle' });
                 }}
                 className="font-medium text-emerald-700 hover:text-emerald-800"
               >

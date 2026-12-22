@@ -12,6 +12,7 @@ interface AppletFirebaseConfig {
 
 interface AdminRegistrationInput {
   fullName?: unknown;
+  username?: unknown;
   email?: unknown;
   phoneNumber?: unknown;
   password?: unknown;
@@ -26,10 +27,22 @@ export interface AdminRegistrationResult {
 
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX_ATTEMPTS = 8;
+const CHECK_USERNAME_MAX_ATTEMPTS = 25;
 const attemptsByIp = new Map<string, number[]>();
+const checkAttemptsByIp = new Map<string, number[]>();
 
 const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,128}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+export const ADMIN_USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
+
+export function normalizeAdminUsername(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toLowerCase();
+}
+
+export function isValidAdminUsername(username: string): boolean {
+  return ADMIN_USERNAME_REGEX.test(username) && !username.includes('..');
+}
 
 function readAppletConfig(): AppletFirebaseConfig {
   const candidates = [
@@ -275,22 +288,26 @@ function timingSafeCodeMatch(submitted: string, expected: string): boolean {
   return crypto.timingSafeEqual(submittedHash, expectedHash);
 }
 
-function isRateLimited(clientIp: string): boolean {
+function isRateLimited(
+  clientIp: string,
+  bucket: Map<string, number[]> = attemptsByIp,
+  maxAttempts: number = RATE_LIMIT_MAX_ATTEMPTS
+): boolean {
   const now = Date.now();
   const key = clientIp || 'unknown';
-  const recent = (attemptsByIp.get(key) || []).filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
-  if (recent.length >= RATE_LIMIT_MAX_ATTEMPTS) {
-    attemptsByIp.set(key, recent);
+  const recent = (bucket.get(key) || []).filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= maxAttempts) {
+    bucket.set(key, recent);
     return true;
   }
   recent.push(now);
-  attemptsByIp.set(key, recent);
-  if (attemptsByIp.size > 1000) {
+  bucket.set(key, recent);
+  if (bucket.size > 1000) {
     const cutoff = now - RATE_LIMIT_WINDOW_MS;
-    for (const [ip, timestamps] of attemptsByIp.entries()) {
+    for (const [ip, timestamps] of bucket.entries()) {
       const kept = timestamps.filter((ts) => ts >= cutoff);
-      if (kept.length === 0) attemptsByIp.delete(ip);
-      else attemptsByIp.set(ip, kept);
+      if (kept.length === 0) bucket.delete(ip);
+      else bucket.set(ip, kept);
     }
   }
   return false;
@@ -362,11 +379,11 @@ export async function handleAdminRegistration(
 
   const input = rawBody as AdminRegistrationInput;
   const fullName = typeof input.fullName === 'string' ? input.fullName.trim() : '';
+  const username = normalizeAdminUsername(input.username);
   const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
   const phoneNumber = typeof input.phoneNumber === 'string' ? input.phoneNumber.trim() : '';
   const password = typeof input.password === 'string' ? input.password : '';
-  const confirmPassword =
-    typeof input.confirmPassword === 'string' ? input.confirmPassword : undefined;
+  const confirmPassword = typeof input.confirmPassword === 'string' ? input.confirmPassword : '';
   const submittedCode =
     typeof input.adminRegistrationCode === 'string' ? input.adminRegistrationCode.trim() : '';
 
@@ -374,6 +391,22 @@ export async function handleAdminRegistration(
     return {
       status: 400,
       body: { error: 'Full name must be between 2 and 120 characters.', code: 'INVALID_NAME' },
+    };
+  }
+  if (!username) {
+    return {
+      status: 400,
+      body: { error: 'Username is required.', code: 'MISSING_USERNAME' },
+    };
+  }
+  if (!isValidAdminUsername(username)) {
+    return {
+      status: 400,
+      body: {
+        error:
+          'Username must be 3–32 characters using only lowercase letters, numbers, dot (.), hyphen (-), or underscore (_), without consecutive dots.',
+        code: 'INVALID_USERNAME',
+      },
     };
   }
   if (!EMAIL_REGEX.test(email) || email.length > 200) {
@@ -396,7 +429,7 @@ export async function handleAdminRegistration(
       body: { error: passwordError, code: 'WEAK_PASSWORD' },
     };
   }
-  if (confirmPassword !== undefined && confirmPassword !== password) {
+  if (!confirmPassword || confirmPassword !== password) {
     return {
       status: 400,
       body: { error: 'Passwords do not match.', code: 'PASSWORD_MISMATCH' },
@@ -454,6 +487,39 @@ export async function handleAdminRegistration(
     };
   }
 
+  // Prevent duplicate usernames (case-insensitive via normalized lowercase doc ID)
+  const usernameRef = firestore.collection('usernames').doc(username);
+  try {
+    const existingUsername = await usernameRef.get();
+    if (existingUsername.exists) {
+      return {
+        status: 409,
+        body: {
+          error: `Username "@${username}" is already taken. Please choose a different username.`,
+          code: 'USERNAME_TAKEN',
+        },
+      };
+    }
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      return {
+        status: 500,
+        body: {
+          error: `Server service account lacks IAM permission for project "${projectId}" or Firestore database "${firestoreDatabaseId || '(default)'}". Grant roles/firebaseauth.admin and roles/datastore.user.`,
+          code: 'PERMISSION_DENIED',
+        },
+      };
+    }
+    console.error('[AdminRegistration] Failed checking username availability:', getErrorCode(err) || (err instanceof Error ? err.message : String(err)));
+    return {
+      status: 500,
+      body: {
+        error: 'Could not verify username availability. Please try again.',
+        code: 'USERNAME_LOOKUP_FAILED',
+      },
+    };
+  }
+
   // Prevent duplicate accounts or accidental elevation of existing customers/shopkeepers
   try {
     await adminAuth.getUserByEmail(email);
@@ -505,40 +571,58 @@ export async function handleAdminRegistration(
       admin: true,
     });
 
-    // Write /admins/{uid} and /users/{uid} in the exact named Firestore database
-    const batch = firestore.batch();
+    // Atomically claim /usernames/{username} and create /admins/{uid} + /users/{uid}
     const adminRef = firestore.collection('admins').doc(createdUid);
     const userRef = firestore.collection('users').doc(createdUid);
 
-    batch.set(adminRef, {
-      uid: createdUid,
-      fullName,
-      email,
-      phoneNumber,
-      role: 'admin',
-      accountStatus: 'active',
-      createdAt: FieldValue.serverTimestamp(),
-    });
+    await firestore.runTransaction(async (tx) => {
+      const existingSnap = await tx.get(usernameRef);
+      if (existingSnap.exists) {
+        throw new Error('USERNAME_TAKEN_RACE');
+      }
 
-    batch.set(userRef, {
-      uid: createdUid,
-      fullName,
-      email,
-      mobileNumber: phoneNumber,
-      address: '',
-      role: 'admin',
-      status: 'active',
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
+      const now = FieldValue.serverTimestamp();
+      tx.set(usernameRef, {
+        username,
+        uid: createdUid,
+        email,
+        role: 'admin',
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      });
 
-    await batch.commit();
+      tx.set(adminRef, {
+        uid: createdUid,
+        username,
+        fullName,
+        email,
+        phoneNumber,
+        role: 'admin',
+        accountStatus: 'active',
+        createdAt: now,
+      });
+
+      tx.set(userRef, {
+        uid: createdUid,
+        username,
+        fullName,
+        email,
+        mobileNumber: phoneNumber,
+        address: '',
+        role: 'admin',
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
 
     return {
       status: 201,
       body: {
         ok: true,
         uid: createdUid,
+        username,
         email,
         fullName,
         role: 'admin',
@@ -556,6 +640,16 @@ export async function handleAdminRegistration(
           rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
         );
       }
+    }
+
+    if (err instanceof Error && err.message === 'USERNAME_TAKEN_RACE') {
+      return {
+        status: 409,
+        body: {
+          error: `Username "@${username}" is already taken. Please choose a different username.`,
+          code: 'USERNAME_TAKEN',
+        },
+      };
     }
 
     const code = getErrorCode(err);
@@ -584,6 +678,131 @@ export async function handleAdminRegistration(
       body: {
         error: 'Unable to complete admin registration. Please verify server configuration and try again.',
         code: 'REGISTRATION_FAILED',
+      },
+    };
+  }
+}
+
+/**
+ * Authorized server-side username availability check for Admin registration.
+ * Requires the valid Admin Registration Code so arbitrary callers cannot enumerate usernames.
+ */
+export async function handleCheckAdminUsernameAvailability(
+  rawBody: unknown,
+  clientIp: string
+): Promise<AdminRegistrationResult> {
+  if (isRateLimited(clientIp, checkAttemptsByIp, CHECK_USERNAME_MAX_ATTEMPTS)) {
+    return {
+      status: 429,
+      body: {
+        error: 'Too many username checks. Please wait a few minutes and try again.',
+        code: 'RATE_LIMITED',
+      },
+    };
+  }
+
+  const expectedCode = (process.env.ADMIN_REGISTRATION_CODE || '').trim();
+  if (!expectedCode) {
+    return {
+      status: 503,
+      body: {
+        error:
+          'Admin registration is not configured on this server yet. Set the server-side ADMIN_REGISTRATION_CODE environment variable.',
+        code: 'NOT_CONFIGURED',
+      },
+    };
+  }
+
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return {
+      status: 400,
+      body: { error: 'Invalid JSON request body.', code: 'INVALID_BODY' },
+    };
+  }
+
+  const input = rawBody as { username?: unknown; adminRegistrationCode?: unknown };
+  const username = normalizeAdminUsername(input.username);
+  const submittedCode =
+    typeof input.adminRegistrationCode === 'string' ? input.adminRegistrationCode.trim() : '';
+
+  if (!username) {
+    return {
+      status: 400,
+      body: { error: 'Enter a username to check availability.', code: 'MISSING_USERNAME' },
+    };
+  }
+  if (!isValidAdminUsername(username)) {
+    return {
+      status: 400,
+      body: {
+        error:
+          'Username must be 3–32 characters using only lowercase letters, numbers, dot (.), hyphen (-), or underscore (_), without consecutive dots.',
+        code: 'INVALID_USERNAME',
+      },
+    };
+  }
+  if (!submittedCode || submittedCode.length > 256) {
+    return {
+      status: 400,
+      body: {
+        error: 'Enter your Admin Registration Code first to check username availability.',
+        code: 'MISSING_CODE',
+      },
+    };
+  }
+  if (!timingSafeCodeMatch(submittedCode, expectedCode)) {
+    return {
+      status: 403,
+      body: {
+        error: 'Invalid Admin Registration Code.',
+        code: 'INVALID_ADMIN_CODE',
+      },
+    };
+  }
+
+  try {
+    const { app, firestoreDatabaseId } = getAdminApp();
+    const firestore = getNamedFirestore(app, firestoreDatabaseId);
+    const snap = await firestore.collection('usernames').doc(username).get();
+    const available = !snap.exists;
+    return {
+      status: 200,
+      body: {
+        available,
+        username,
+        message: available
+          ? `Username "@${username}" is available.`
+          : `Username "@${username}" is already taken. Please choose a different username.`,
+      },
+    };
+  } catch (err) {
+    if (err instanceof FirebaseAdminConfigError) {
+      return {
+        status: 503,
+        body: {
+          error: err.publicMessage,
+          code: err.code,
+          ...(err.missingVars.length > 0 ? { missingEnvVars: err.missingVars } : {}),
+          ...(err.invalidVars.length > 0 ? { invalidEnvVars: err.invalidVars } : {}),
+        },
+      };
+    }
+    if (isPermissionDeniedError(err)) {
+      return {
+        status: 500,
+        body: {
+          error:
+            'Server service account lacks permission to query Firestore usernames. Grant roles/datastore.user.',
+          code: 'PERMISSION_DENIED',
+        },
+      };
+    }
+    console.error('[AdminRegistration] Username availability check failed:', getErrorCode(err) || (err instanceof Error ? err.message : String(err)));
+    return {
+      status: 500,
+      body: {
+        error: 'Could not check username availability right now. Please try again.',
+        code: 'USERNAME_LOOKUP_FAILED',
       },
     };
   }

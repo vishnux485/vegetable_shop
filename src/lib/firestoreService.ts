@@ -20,6 +20,7 @@ import {
 import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  signInWithCustomToken,
   signInWithEmailAndPassword,
   signOut,
   updateProfile,
@@ -75,6 +76,7 @@ import type {
   ShopkeeperProduct,
   ShopkeeperRecord,
   ShopkeeperVariant,
+  StockReservationInfo,
   StoreSettings,
   UserRole,
 } from '../types';
@@ -86,7 +88,7 @@ export const DEFAULT_ADMIN_EMAIL = 'admin@mail.com';
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'vishnux485@gmail.com';
 
 const DEFAULT_STORE_SETTINGS: StoreSettings = {
-  store_name: 'Sri Fresh Cuts',
+  store_name: 'Sree Fresh Cuts',
   contact_phone: '9843954267',
   contact_email: 'support @sethuinstituteoftechnology',
   store_address: 'Puloor, Kariapatti',
@@ -131,7 +133,7 @@ function normalizeStoreAddress(value: unknown): string {
 const DEFAULT_UPI_SETTINGS: ManualUpiSettings = {
   enabled: true,
   upi_id: '',
-  display_name: 'Sri Fresh Cuts',
+  display_name: 'Sree Fresh Cuts',
   qr_image_url: '',
   instructions:
     'Scan the QR code using Google Pay, PhonePe, Paytm, or any UPI app. Pay the exact order amount, then enter your 12-digit UTR number.',
@@ -261,7 +263,7 @@ async function fetchDocFresh(ref: ReturnType<typeof doc>, forceServer: boolean) 
       return getDocFromServer(ref);
     }
     console.warn(
-      `[Sri Fresh Cuts Auth] getDocFromServer failed for ${ref.path}; falling back to getDoc:`,
+      `[Sree Fresh Cuts Auth] getDocFromServer failed for ${ref.path}; falling back to getDoc:`,
       serverErr
     );
     return getDoc(ref);
@@ -275,6 +277,7 @@ async function resolveSessionUserWithDiagnostics(
   const uid = firebaseUser.uid;
   const emailLower = (firebaseUser.email || '').toLowerCase();
   let role: UserRole = 'customer';
+  let adminDoc: Record<string, unknown> | null = null;
   let shopkeeperDoc: Record<string, unknown> | null = null;
   let userDoc: Record<string, unknown> | null = null;
 
@@ -304,7 +307,7 @@ async function resolveSessionUserWithDiagnostics(
   } catch (err) {
     claimRole = undefined;
     diagnostics.claimError = err instanceof Error ? err.message : String(err);
-    console.warn('[Sri Fresh Cuts Auth] Failed to read ID token claims:', err);
+    console.warn('[Sree Fresh Cuts Auth] Failed to read ID token claims:', err);
   }
 
   // 2. Check verified reserved admin emails (ONLY trusted when emailVerified === true)
@@ -322,6 +325,7 @@ async function resolveSessionUserWithDiagnostics(
       const adminSnap = await fetchDocFresh(adminRef, forceRefreshToken);
       if (adminSnap.exists()) {
         const adminData = adminSnap.data() as Record<string, unknown>;
+        adminDoc = adminData;
         const accountStatus =
           typeof adminData.accountStatus === 'string'
             ? adminData.accountStatus.toLowerCase()
@@ -331,12 +335,12 @@ async function resolveSessionUserWithDiagnostics(
         } else {
           diagnostics.adminAccountInactive = true;
           console.warn(
-            `[Sri Fresh Cuts Auth] Document ${diagnostics.checkedAdminPath} exists but accountStatus is "${accountStatus}".`
+            `[Sree Fresh Cuts Auth] Document ${diagnostics.checkedAdminPath} exists but accountStatus is "${accountStatus}".`
           );
         }
       } else {
         console.warn(
-          `[Sri Fresh Cuts Auth] No document found at ${diagnostics.checkedAdminPath} in database "${firebaseConfigSummary.firestoreDatabaseId}".`
+          `[Sree Fresh Cuts Auth] No document found at ${diagnostics.checkedAdminPath} in database "${firebaseConfigSummary.firestoreDatabaseId}".`
         );
       }
       diagnostics.adminDocExists = adminSnap.exists();
@@ -350,7 +354,7 @@ async function resolveSessionUserWithDiagnostics(
       const adminLookupError = code ? `${code}: ${msg}` : msg;
       diagnostics.adminLookupError = adminLookupError;
       console.error(
-        `[Sri Fresh Cuts Auth] Failed reading ${diagnostics.checkedAdminPath} from database "${firebaseConfigSummary.firestoreDatabaseId}":`,
+        `[Sree Fresh Cuts Auth] Failed reading ${diagnostics.checkedAdminPath} from database "${firebaseConfigSummary.firestoreDatabaseId}":`,
         { code, message: msg, uid, email: firebaseUser.email }
       );
     }
@@ -371,13 +375,13 @@ async function resolveSessionUserWithDiagnostics(
         role = 'customer';
       }
     } catch (err) {
-      console.warn('[Sri Fresh Cuts Auth] Failed reading shopkeepers registry:', err);
+      console.warn('[Sree Fresh Cuts Auth] Failed reading shopkeepers registry:', err);
       role = 'customer';
     }
   }
 
   diagnostics.resolvedRole = role;
-  console.info('[Sri Fresh Cuts Auth] Role resolved:', diagnostics);
+  console.info('[Sree Fresh Cuts Auth] Role resolved:', diagnostics);
 
   // 5. Read user profile
   try {
@@ -386,12 +390,17 @@ async function resolveSessionUserWithDiagnostics(
       userDoc = profileSnap.data();
     }
   } catch (err) {
-    console.warn('[Sri Fresh Cuts Auth] Could not read users profile doc:', err);
+    console.warn('[Sree Fresh Cuts Auth] Could not read users profile doc:', err);
     userDoc = null;
   }
 
   const session: AuthSessionUser = {
     id: uid,
+    username:
+      (userDoc?.username as string) ||
+      (adminDoc?.username as string) ||
+      (shopkeeperDoc?.username as string) ||
+      undefined,
     full_name:
       (userDoc?.fullName as string) ||
       (shopkeeperDoc?.fullName as string) ||
@@ -443,7 +452,7 @@ export async function loginWithPortal(
   }
 
   if (portal === 'admin' && session.role !== 'admin') {
-    console.warn('[Sri Fresh Cuts Auth] Admin login denied after role check:', diagnostics);
+    console.warn('[Sree Fresh Cuts Auth] Admin login denied after role check:', diagnostics);
     await signOut(auth);
 
     if (diagnostics.adminAccountInactive) {
@@ -464,7 +473,7 @@ export async function loginWithPortal(
     );
   }
   if (portal === 'shopkeeper' && session.role !== 'shopkeeper' && session.role !== 'admin') {
-    console.warn('[Sri Fresh Cuts Auth] Shopkeeper login denied after role check:', {
+    console.warn('[Sree Fresh Cuts Auth] Shopkeeper login denied after role check:', {
       uid: cred.user.uid,
       email: cred.user.email,
       resolvedRole: session.role,
@@ -573,14 +582,62 @@ export class AdminRegistrationError extends Error {
   }
 }
 
+export async function checkAdminUsernameAvailability(
+  username: string,
+  adminRegistrationCode: string
+): Promise<{ available: boolean; username: string; message: string }> {
+  const cleanedUsername = username.trim().toLowerCase();
+  const res = await fetch('/api/admin/check-username', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: cleanedUsername,
+      adminRegistrationCode: adminRegistrationCode.trim(),
+    }),
+  });
+
+  let data: {
+    available?: boolean;
+    username?: string;
+    message?: string;
+    error?: string;
+    code?: string;
+  } = {};
+  try {
+    data = (await res.json()) as typeof data;
+  } catch {
+    data = {};
+  }
+
+  if (!res.ok) {
+    throw new AdminRegistrationError(
+      data.error || `Unable to check username availability (HTTP ${res.status}).`,
+      data.code,
+      res.status
+    );
+  }
+
+  return {
+    available: Boolean(data.available),
+    username: data.username || cleanedUsername,
+    message:
+      data.message ||
+      (data.available
+        ? `Username "@${cleanedUsername}" is available.`
+        : `Username "@${cleanedUsername}" is already taken.`),
+  };
+}
+
 export async function registerAdminAccount(input: {
   fullName: string;
+  username: string;
   email: string;
   phoneNumber: string;
   password: string;
   confirmPassword: string;
   adminRegistrationCode: string;
 }): Promise<AuthSessionUser> {
+  const username = input.username.trim().toLowerCase();
   const email = input.email.trim().toLowerCase();
   const fullName = input.fullName.trim();
   const phoneNumber = input.phoneNumber.trim();
@@ -591,6 +648,7 @@ export async function registerAdminAccount(input: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       fullName,
+      username,
       email,
       phoneNumber,
       password: input.password,
@@ -599,9 +657,9 @@ export async function registerAdminAccount(input: {
     }),
   });
 
-  let data: { error?: string; code?: string; ok?: boolean } = {};
+  let data: { error?: string; code?: string; ok?: boolean; username?: string } = {};
   try {
-    data = (await res.json()) as { error?: string; code?: string; ok?: boolean };
+    data = (await res.json()) as { error?: string; code?: string; ok?: boolean; username?: string };
   } catch {
     data = {};
   }
@@ -614,10 +672,8 @@ export async function registerAdminAccount(input: {
     );
   }
 
-  // Sign in via Firebase Auth and force-refresh claims so the new admin role is active immediately
-  const cred = await signInWithEmailAndPassword(auth, email, input.password);
-  await cred.user.getIdToken(true);
-  const { session } = await resolveSessionUserWithDiagnostics(cred.user, true);
+  // Sign in via Username + Password flow so the new admin username index is verified end-to-end
+  const session = await loginWithUsername(data.username || username, input.password, 'admin');
 
   if (session.role !== 'admin') {
     await signOut(auth);
@@ -2379,6 +2435,7 @@ export async function fetchAdminSnapshot(): Promise<AdminDataSnapshot> {
         id: d.id,
         profile_id: String(data.uid || d.id),
         shopkeeper_id: String(data.shopkeeperId || ''),
+        username: data.username ? String(data.username) : undefined,
         full_name: String(data.fullName || ''),
         email: String(data.email || ''),
         mobile_number: String(data.mobileNumber || ''),
@@ -2402,6 +2459,7 @@ export async function fetchAdminSnapshot(): Promise<AdminDataSnapshot> {
           id: d.id,
           profile_id: d.id,
           customer_id: cid,
+          username: data.username ? String(data.username) : undefined,
           full_name: String(data.fullName || ''),
           mobile_number: String(data.mobileNumber || ''),
           email: String(data.email || ''),
@@ -3580,8 +3638,241 @@ export async function adminUpdatePreOrder(
 // ---------------------------------------------------------------------------
 // Admin Users, Shopkeepers & Settings
 // ---------------------------------------------------------------------------
+export async function loginWithUsername(
+  username: string,
+  password: string,
+  portal: UserRole
+): Promise<AuthSessionUser> {
+  const cleanedUsername = username.trim().toLowerCase();
+  if (!cleanedUsername || !password) {
+    throw new Error('Please enter both username and password.');
+  }
+  const resp = await fetch('/api/auth/login-username', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: cleanedUsername, password, portal }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    customToken?: string;
+    error?: string;
+    code?: string;
+  };
+  if (!resp.ok || !data.customToken) {
+    throw new Error(data.error || 'Invalid username or password.');
+  }
+  const cred = await signInWithCustomToken(auth, data.customToken);
+  await cred.user.getIdToken(true);
+  const { session } = await resolveSessionUserWithDiagnostics(cred.user, true);
+  if (session.status === 'inactive') {
+    await signOut(auth);
+    throw new Error('This account has been deactivated by the administrator.');
+  }
+  return session;
+}
+
+export async function registerCustomerWithUsername(input: {
+  fullName: string;
+  username: string;
+  mobileNumber: string;
+  email: string;
+  password: string;
+  address?: string;
+}): Promise<AuthSessionUser> {
+  const resp = await fetch('/api/auth/register-customer', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fullName: input.fullName.trim(),
+      username: input.username.trim().toLowerCase(),
+      mobileNumber: input.mobileNumber.trim(),
+      email: input.email.trim().toLowerCase(),
+      password: input.password,
+      address: (input.address || '').trim(),
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    customToken?: string;
+    error?: string;
+  };
+  if (!resp.ok || !data.customToken) {
+    throw new Error(data.error || 'Unable to create customer account.');
+  }
+  const cred = await signInWithCustomToken(auth, data.customToken);
+  await cred.user.getIdToken(true);
+  return resolveSessionUser(cred.user, true);
+}
+
+export async function forgotPasswordByUsername(username: string): Promise<string> {
+  const resp = await fetch('/api/auth/forgot-password-username', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: username.trim().toLowerCase() }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as { message?: string; error?: string };
+  if (!resp.ok) {
+    throw new Error(data.error || 'Unable to process password reset request.');
+  }
+  return (
+    data.message ||
+    'If that username is registered, a password reset link has been sent to its associated email address.'
+  );
+}
+
+export async function setAccountUsername(
+  username: string,
+  targetUid?: string
+): Promise<{ uid: string; username: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Please sign in first.');
+  const idToken = await currentUser.getIdToken(true);
+  const resp = await fetch('/api/auth/set-username', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      username: username.trim().toLowerCase(),
+      ...(targetUid ? { targetUid } : {}),
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    uid?: string;
+    username?: string;
+    error?: string;
+  };
+  if (!resp.ok || !data.username) {
+    throw new Error(data.error || 'Failed to save username.');
+  }
+  return { uid: data.uid || targetUid || currentUser.uid, username: data.username };
+}
+
+export class StockReservationError extends Error {
+  public readonly code: string;
+  public readonly unavailableProducts: string[];
+  constructor(message: string, code = 'OUT_OF_STOCK', unavailableProducts: string[] = []) {
+    super(message);
+    this.name = 'StockReservationError';
+    this.code = code;
+    this.unavailableProducts = unavailableProducts;
+  }
+}
+
+export async function reserveCartStockForCheckout(input: {
+  cart: CartItem[];
+  sessionId?: string;
+  previousReservationId?: string;
+}): Promise<StockReservationInfo> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Please sign in to proceed to checkout.');
+  const idToken = await currentUser.getIdToken();
+  const resp = await fetch('/api/stock/reserve', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      items: input.cart.map((c) => ({
+        productId: c.product.id,
+        variantId: c.variant?.id || undefined,
+        quantity: Math.max(1, Math.floor(c.quantity)),
+      })),
+      sessionId: input.sessionId || '',
+      previousReservationId: input.previousReservationId || '',
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    reservationId?: string;
+    expiresAt?: string;
+    ttlMs?: number;
+    error?: string;
+    code?: string;
+    unavailableProducts?: string[];
+  };
+  if (!resp.ok || !data.reservationId || !data.expiresAt) {
+    throw new StockReservationError(
+      data.error ||
+        'Sorry, this product is now out of stock. Another customer has purchased or reserved the remaining stock.',
+      data.code || 'OUT_OF_STOCK',
+      Array.isArray(data.unavailableProducts) ? data.unavailableProducts : []
+    );
+  }
+  return {
+    reservationId: data.reservationId,
+    expiresAt: data.expiresAt,
+    ttlMs: Number(data.ttlMs || 10 * 60 * 1000),
+  };
+}
+
+export async function releaseStockReservation(reservationId: string): Promise<void> {
+  if (!reservationId) return;
+  const currentUser = auth.currentUser;
+  if (!currentUser) return;
+  try {
+    const idToken = await currentUser.getIdToken();
+    await fetch('/api/stock/release', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ reservationId }),
+      keepalive: true,
+    });
+  } catch {
+    // Expired reservations are automatically released on the server after 10 minutes
+  }
+}
+
+export async function placeOrderWithReservation(input: {
+  cart: CartItem[];
+  utrNumber: string;
+  reservationId?: string;
+  clientOrderId?: string;
+}): Promise<{ order: Order; paymentId: string; deduplicated?: boolean }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error('Please sign in to place your order.');
+  const check = normalizeAndValidateUtr(input.utrNumber || '');
+  if (!check.valid) throw new Error(check.error || 'Please enter a valid UTR number.');
+  const idToken = await currentUser.getIdToken();
+  const resp = await fetch('/api/orders/place', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      reservationId: input.reservationId || '',
+      utrNumber: check.value,
+      clientOrderId: input.clientOrderId || '',
+      items: input.cart.map((c) => ({
+        productId: c.product.id,
+        variantId: c.variant?.id || undefined,
+        quantity: Math.max(1, Math.floor(c.quantity)),
+      })),
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    order?: Record<string, unknown>;
+    paymentId?: string;
+    deduplicated?: boolean;
+    error?: string;
+    code?: string;
+  };
+  if (!resp.ok || !data.order) {
+    throw new Error(data.error || 'Unable to place your order right now.');
+  }
+  return {
+    order: mapOrder(String(data.order.id || ''), data.order),
+    paymentId: String(data.paymentId || check.value),
+    deduplicated: Boolean(data.deduplicated),
+  };
+}
+
 export async function adminCreateShopkeeperAccount(input: {
   full_name: string;
+  username?: string;
   email: string;
   mobile_number: string;
   password: string;
@@ -3592,8 +3883,37 @@ export async function adminCreateShopkeeperAccount(input: {
   const email = input.email.trim().toLowerCase();
   const fullName = input.full_name.trim();
   const mobile = input.mobile_number.trim();
+  const username = (input.username || '').trim().toLowerCase();
 
-  // Create Firebase Auth user using isolated secondary app so Admin stays signed in!
+  if (username) {
+    const currentUser = auth.currentUser;
+    if (!currentUser) throw new Error('Please sign in as Administrator.');
+    const idToken = await currentUser.getIdToken(true);
+    const resp = await fetch('/api/admin/create-shopkeeper', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        full_name: fullName,
+        username,
+        email,
+        mobile_number: mobile,
+        password: input.password,
+      }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      shopkeeper?: ShopkeeperRecord;
+      error?: string;
+    };
+    if (!resp.ok || !data.shopkeeper) {
+      throw new Error(data.error || 'Failed to create shopkeeper account.');
+    }
+    return data.shopkeeper;
+  }
+
+  // Fallback for legacy callers without username (preserves existing secondary-auth creation)
   const newUid = await withSecondaryAuth(async (secAuth) => {
     const cred = await createUserWithEmailAndPassword(secAuth, email, input.password);
     await updateProfile(cred.user, { displayName: fullName });
@@ -3659,7 +3979,7 @@ export async function adminSaveStoreSettings(settings: Partial<StoreSettings>): 
   await setDoc(
     doc(db, 'settings', 'store'),
     {
-      storeName: (settings.store_name || 'Sri Fresh Cuts').trim().slice(0, 120),
+      storeName: (settings.store_name || 'Sree Fresh Cuts').trim().slice(0, 120),
       contactPhone: (settings.contact_phone || '').trim().slice(0, 40),
       contactEmail: (settings.contact_email || '').trim().slice(0, 200),
       storeAddress: (settings.store_address || '').trim().slice(0, 500),

@@ -71,7 +71,7 @@ export const db: Firestore =
     ? getFirestore(app, resolvedConfig.firestoreDatabaseId)
     : getFirestore(app);
 
-console.info('[Sri Fresh Cuts Firebase] Initialized', {
+console.info('[Sree Fresh Cuts Firebase] Initialized', {
   projectId: firebaseConfigSummary.projectId,
   authDomain: firebaseConfigSummary.authDomain,
   firestoreDatabaseId: firebaseConfigSummary.firestoreDatabaseId,
@@ -168,17 +168,29 @@ export function extractFriendlyError(err: unknown, fallback = 'Operation failed.
     // Not a JSON FirestoreErrorInfo payload
   }
   const lower = raw.toLowerCase();
+  if (lower.includes('auth/invalid-email')) {
+    return 'Please enter a valid email address (for example: name@example.com).';
+  }
+  if (lower.includes('auth/missing-email')) {
+    return 'Please enter your email address.';
+  }
   if (lower.includes('auth/invalid-credential') || lower.includes('auth/wrong-password')) {
-    return 'Invalid email or password.';
+    return 'Invalid credentials. Please check your details and try again.';
   }
   if (lower.includes('auth/user-not-found')) {
-    return 'No account found with that email address.';
+    return 'No account found with those details.';
   }
   if (lower.includes('auth/email-already-in-use')) {
-    return 'An account with this email already exists.';
+    return 'An account with this email address is already registered. Please sign in instead.';
   }
   if (lower.includes('auth/weak-password')) {
     return 'Password should be at least 6 characters long.';
+  }
+  if (lower.includes('auth/too-many-requests')) {
+    return 'Too many attempts. Please wait a few minutes and try again.';
+  }
+  if (lower.includes('auth/network-request-failed')) {
+    return 'Network error while connecting to authentication service. Check your connection and try again.';
   }
   if (lower.includes('auth/operation-not-allowed')) {
     return 'Email/Password sign-in is not enabled in Firebase Console yet. Enable it under Authentication → Sign-in method.';

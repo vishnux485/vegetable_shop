@@ -67,6 +67,7 @@ import {
   adminUpdateVariant,
   ensureCountersInitialized,
   fetchAdminSnapshot,
+  setAccountUsername,
   subscribeAdminOrdersAndHistory,
 } from '../lib/firestoreService';
 import {
@@ -74,6 +75,7 @@ import {
   isCloudinaryPublicId,
   uploadImageToCloudinary,
 } from '../lib/cloudinaryUpload';
+import { AdminSalesOverview } from './AdminSalesOverview';
 import { NotificationCenter } from './NotificationCenter';
 import { StatusText } from './StatusText';
 import { VegetableVisual } from './VegetableVisual';
@@ -284,7 +286,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
   const [adjustNote, setAdjustNote] = useState('');
 
   // Create shopkeeper form
-  const [skForm, setSkForm] = useState({ full_name: '', email: '', mobile_number: '', password: '' });
+  const [skForm, setSkForm] = useState({ full_name: '', username: '', email: '', mobile_number: '', password: '' });
+  const [usernameTarget, setUsernameTarget] = useState<{ uid: string; label: string; value: string } | null>(null);
+  const [usernameBusy, setUsernameBusy] = useState(false);
 
   // Settings draft
   const [settingsDraft, setSettingsDraft] = useState<Partial<StoreSettings>>({});
@@ -475,7 +479,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
       },
       onHistory: setOrderHistory,
       onError: (err) => {
-        console.warn('[Sri Fresh Cuts Admin] Live order sync error:', err.message);
+        console.warn('[Sree Fresh Cuts Admin] Live order sync error:', err.message);
       },
     });
     return () => unsub();
@@ -1169,11 +1173,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     e.preventDefault();
     try {
       await adminCreateShopkeeperAccount(skForm);
-      setSkForm({ full_name: '', email: '', mobile_number: '', password: '' });
+      setSkForm({ full_name: '', username: '', email: '', mobile_number: '', password: '' });
       showToast('ok', 'Shopkeeper account created.');
       loadAll();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to create shopkeeper.');
+    }
+  };
+
+  const handleAssignUsername = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!usernameTarget || usernameBusy) return;
+    setUsernameBusy(true);
+    try {
+      const res = await setAccountUsername(usernameTarget.value, usernameTarget.uid);
+      showToast('ok', `Username "@${res.username}" saved for ${usernameTarget.label}.`);
+      setUsernameTarget(null);
+      loadAll();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to update username.');
+    } finally {
+      setUsernameBusy(false);
     }
   };
 
@@ -1290,7 +1310,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `sri-fresh-cuts-firestore-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `sree-fresh-cuts-firestore-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1382,7 +1402,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
     count?: number;
   }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'daily_revenue', label: 'Daily Revenue', icon: IndianRupee },
+    { id: 'daily_revenue', label: 'Sales & Reports', icon: IndianRupee },
     { id: 'products', label: 'Products', icon: ShoppingBasket },
     { id: 'inventory', label: 'Stock Management', icon: Boxes },
     { id: 'orders', label: 'Normal Orders', icon: ClipboardList },
@@ -1407,7 +1427,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
         <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
           <button type="button" onClick={onBackToStore} className="flex items-center gap-2 font-display text-lg font-bold text-slate-900">
             <Leaf className="h-5 w-5 text-emerald-700" />
-            <span>Sri Fresh Cuts</span>
+            <span>Sree Fresh Cuts</span>
           </button>
           <button type="button" onClick={() => setSidebarOpen(false)} className="text-slate-500 lg:hidden">
             <X className="h-5 w-5" />
@@ -1443,15 +1463,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
 
         <div className="border-t border-slate-200 p-4">
           <p className="text-xs font-semibold text-slate-900">{user.full_name}</p>
-          <p className="text-[11px] text-slate-500">Administrator</p>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="mt-3 flex w-full items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Logout
-          </button>
+          <p className="text-[11px] text-slate-500">
+            Administrator{user.username ? ` · @${user.username}` : ''}
+          </p>
         </div>
       </aside>
 
@@ -1462,15 +1476,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={onLogout}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0"
-              aria-label="Sign out"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Sign Out</span>
-            </button>
-            <button
-              type="button"
               onClick={() => setSidebarOpen(true)}
               className="rounded-lg border border-slate-200 p-2 lg:hidden shrink-0"
               aria-label="Open navigation"
@@ -1479,10 +1484,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
             </button>
             <p className="truncate text-sm font-medium text-slate-500">
               Admin <span className="text-slate-300">/</span>{' '}
-              <span className="font-semibold text-slate-900 capitalize">{tab.replace('_', ' ')}</span>
+              <span className="font-semibold text-slate-900 capitalize">
+                {tab === 'daily_revenue' ? 'Sales Overview & Reports' : tab.replace('_', ' ')}
+              </span>
             </p>
           </div>
-          <NotificationCenter enabled={true} user={user} />
+          <div className="flex items-center gap-2.5 shrink-0">
+            <NotificationCenter enabled={true} user={user} />
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
+          </div>
         </header>
 
         {toast && (
@@ -1655,246 +1673,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
             </div>
           )}
 
-          {/* DAILY REVENUE (ASIA/KOLKATA) */}
+          {/* SALES OVERVIEW & REPORTS (ASIA/KOLKATA) */}
           {tab === 'daily_revenue' && (
-            <div className="space-y-6">
-              <div className="flex flex-wrap items-end justify-between gap-4">
-                <div>
-                  <h1 className="font-display text-2xl font-bold text-slate-900">Daily Revenue</h1>
-                  <p className="text-sm text-slate-500">
-                    All dates calculated in Asia/Kolkata (IST). Cancelled orders are excluded. Four totals are kept strictly separate.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <label className="text-xs font-medium text-slate-600" htmlFor="ist-date-picker">
-                    Select Date (IST)
-                  </label>
-                  <input
-                    id="ist-date-picker"
-                    type="date"
-                    value={selectedIstDate}
-                    onChange={(e) => setSelectedIstDate(e.target.value || getTodayIstDateKey())}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm outline-none focus:border-emerald-700"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setSelectedIstDate(getTodayIstDateKey())}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    Today
-                  </button>
-                </div>
-              </div>
-
-              {/* Four strictly separated financial values */}
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <div className="rounded-xl border border-slate-200 bg-white p-5">
-                  <p className="text-xs font-medium text-slate-500">1. Total Sales (Placed)</p>
-                  <p className="mt-1.5 font-display text-2xl font-bold text-slate-900 tabular-nums">
-                    {formatINR(selectedDaySummary.totalSales)}
-                  </p>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Non-cancelled orders placed on {selectedIstDate}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-5">
-                  <p className="text-xs font-medium text-emerald-800">2. Collected Revenue</p>
-                  <p className="mt-1.5 font-display text-2xl font-bold text-emerald-900 tabular-nums">
-                    {formatINR(selectedDaySummary.collectedRevenue)}
-                  </p>
-                  <p className="mt-1 text-[11px] text-emerald-700">
-                    Received &amp; recorded on {selectedIstDate} (excludes unverified UPI &amp; uncollected COD)
-                  </p>
-                </div>
-                <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-5">
-                  <p className="text-xs font-medium text-amber-800">3. Unverified UPI Payments</p>
-                  <p className="mt-1.5 font-display text-2xl font-bold text-amber-900 tabular-nums">
-                    {formatINR(selectedDaySummary.unverifiedUpiAmount)}
-                  </p>
-                  <p className="mt-1 text-[11px] text-amber-700">
-                    {selectedDaySummary.unverifiedUpiCount} order(s) with UTR Submitted / Unverified
-                  </p>
-                </div>
-                <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-5">
-                  <p className="text-xs font-medium text-sky-800">4. Cash on Delivery (Pending)</p>
-                  <p className="mt-1.5 font-display text-2xl font-bold text-sky-900 tabular-nums">
-                    {formatINR(selectedDaySummary.codPendingAmount)}
-                  </p>
-                  <p className="mt-1 text-[11px] text-sky-700">
-                    {selectedDaySummary.codPendingCount} COD order(s) pending cash collection
-                  </p>
-                </div>
-              </div>
-
-              {/* Order Counts & Payment Method Breakdown */}
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-4">
-                  <div>
-                    <p className="text-[11px] text-slate-500">Order Count</p>
-                    <p className="mt-1 font-display text-xl font-bold tabular-nums">{selectedDaySummary.totalOrders}</p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-slate-500">Delivered</p>
-                    <p className="mt-1 font-display text-xl font-bold text-emerald-700 tabular-nums">{selectedDaySummary.deliveredCount}</p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-slate-500">Pending / Active</p>
-                    <p className="mt-1 font-display text-xl font-bold text-amber-700 tabular-nums">{selectedDaySummary.pendingCount}</p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-slate-500">Cancelled</p>
-                    <p className="mt-1 font-display text-xl font-bold text-rose-700 tabular-nums">{selectedDaySummary.cancelledCount}</p>
-                  </div>
-                </div>
-                <div className="flex flex-col justify-center gap-2 rounded-xl border border-slate-200 bg-white p-5 text-sm">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-600">UPI Orders Placed ({selectedIstDate})</span>
-                    <span className="font-mono font-semibold text-slate-900 tabular-nums">{formatINR(selectedDaySummary.upiSalesTotal)}</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-600">COD Orders Placed ({selectedIstDate})</span>
-                    <span className="font-mono font-semibold text-slate-900 tabular-nums">{formatINR(selectedDaySummary.codSalesTotal)}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Orders for selected IST date */}
-              <div className="rounded-xl border border-slate-200 bg-white">
-                <div className="border-b border-slate-200 px-5 py-3.5">
-                  <h2 className="font-display text-lg font-semibold text-slate-900">
-                    Orders &amp; Transactions — {selectedIstDate}
-                  </h2>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="border-b border-slate-100 bg-slate-50 text-xs text-slate-600">
-                      <tr>
-                        <th className="px-4 py-2.5">Order ID</th>
-                        <th className="px-4 py-2.5">Customer &amp; Fulfillment</th>
-                        <th className="px-4 py-2.5">Items (Product ID)</th>
-                        <th className="px-4 py-2.5">Method / UTR</th>
-                        <th className="px-4 py-2.5 text-right">Amount</th>
-                        <th className="px-4 py-2.5">Payment Status</th>
-                        <th className="px-4 py-2.5">Order Status</th>
-                        <th className="px-4 py-2.5 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {selectedDaySummary.orders.length === 0 ? (
-                        <tr>
-                          <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500">
-                            No orders placed on {selectedIstDate} (IST).
-                          </td>
-                        </tr>
-                      ) : (
-                        selectedDaySummary.orders.map((o) => (
-                          <tr key={o.id}>
-                            <td className="px-4 py-3 font-mono text-xs font-bold whitespace-nowrap">{o.order_id}</td>
-                            <td className="px-4 py-3 text-xs">
-                              <p className="font-medium text-slate-900">{o.customer_name}</p>
-                              <p className="text-[11px] font-medium text-slate-500">
-                                {o.fulfillment_type === 'delivery' ? 'Delivery (Legacy)' : 'Pickup'}
-                                {o.fulfillment_type === 'delivery' && o.delivery_address ? ` · ${o.delivery_address}` : ''}
-                              </p>
-                            </td>
-                            <td className="px-4 py-3 text-xs text-slate-600">
-                              {o.items
-                                .map((i) => {
-                                  const code = i.product_code ? `[${i.product_code}] ` : i.variant_code ? `[#${i.variant_code}] ` : '';
-                                  return `${code}${i.product_name}${i.pack_size ? ` (${i.pack_size})` : ''} × ${i.quantity}`;
-                                })
-                                .join(', ')}
-                            </td>
-                            <td className="px-4 py-3 text-xs">
-                              <span className="font-medium text-slate-700">
-                                {isManualUpiMethod(o.payment_method) ? 'UPI QR' : 'COD (Legacy)'}
-                              </span>
-                              {o.utr_number && (
-                                <p className="font-mono text-[11px] text-slate-500">UTR: {o.utr_number}</p>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-right font-mono tabular-nums">{formatINR(o.total_amount)}</td>
-                            <td className="px-4 py-3"><StatusText status={o.payment_status} /></td>
-                            <td className="px-4 py-3"><StatusText status={o.order_status} /></td>
-                            <td className="px-4 py-3 text-right text-xs whitespace-nowrap">
-                              {o.order_status !== 'Cancelled' && !isPaymentCollectedOrder(o) ? (
-                                <button
-                                  type="button"
-                                  disabled={orderBusyId === o.id}
-                                  onClick={() => orderAction(o, { action: 'mark_collected' })}
-                                  className="rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                                >
-                                  {orderBusyId === o.id ? 'Saving…' : 'Mark Collected'}
-                                </button>
-                              ) : (
-                                <span className="text-slate-400">—</span>
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Daily Revenue History Table */}
-              <div className="rounded-xl border border-slate-200 bg-white">
-                <div className="border-b border-slate-200 px-5 py-3.5">
-                  <h2 className="font-display text-lg font-semibold text-slate-900">Daily Revenue History (IST)</h2>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-100 bg-slate-50 text-slate-600">
-                      <tr>
-                        <th className="px-4 py-2.5">Date (IST)</th>
-                        <th className="px-4 py-2.5 text-right">Orders</th>
-                        <th className="px-4 py-2.5 text-right">Total Sales</th>
-                        <th className="px-4 py-2.5 text-right">Collected Revenue</th>
-                        <th className="px-4 py-2.5 text-right">Unverified UPI</th>
-                        <th className="px-4 py-2.5 text-right">COD Pending</th>
-                        <th className="px-4 py-2.5 text-right">Cancelled</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {dailyRevenueHistory.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                            No revenue history recorded yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        dailyRevenueHistory.map((row) => (
-                          <tr
-                            key={row.dateKey}
-                            onClick={() => setSelectedIstDate(row.dateKey)}
-                            className={`cursor-pointer hover:bg-slate-50 ${
-                              row.dateKey === selectedIstDate ? 'bg-emerald-50/40' : ''
-                            }`}
-                          >
-                            <td className="px-4 py-2.5 font-mono font-semibold text-slate-900">{row.dateKey}</td>
-                            <td className="px-4 py-2.5 text-right font-mono tabular-nums">{row.totalOrders}</td>
-                            <td className="px-4 py-2.5 text-right font-mono tabular-nums">{formatINR(row.totalSales)}</td>
-                            <td className="px-4 py-2.5 text-right font-mono font-semibold text-emerald-700 tabular-nums">
-                              {formatINR(row.collectedRevenue)}
-                            </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-amber-700 tabular-nums">
-                              {formatINR(row.unverifiedUpiAmount)}
-                            </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-sky-700 tabular-nums">
-                              {formatINR(row.codPendingAmount)}
-                            </td>
-                            <td className="px-4 py-2.5 text-right font-mono text-slate-500 tabular-nums">
-                              {row.cancelledCount}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
+            <AdminSalesOverview orders={orders} loading={loading} />
           )}
 
           {/* 2. PRODUCTS */}
@@ -1958,7 +1739,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                             <div className="mx-auto flex max-w-sm flex-col items-center gap-3">
                               <p className="font-semibold text-slate-800">No products available yet.</p>
                               <p className="text-xs text-slate-500">
-                                Add your first Sri Fresh Cuts product to publish it to the customer shopping page.
+                                Add your first Sree Fresh Cuts product to publish it to the customer shopping page.
                               </p>
                               <button
                                 type="button"
@@ -2684,7 +2465,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                           <td className="px-4 py-3 text-right font-mono tabular-nums">{c.orders.length}</td>
                           <td className="px-4 py-3 text-right font-mono tabular-nums">{c.pre_orders.length}</td>
                           <td className="px-4 py-3"><StatusText status={c.status} /></td>
-                          <td className="px-4 py-3 text-right text-xs">
+                          <td className="px-4 py-3 text-right text-xs whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setUsernameTarget({
+                                  uid: c.id,
+                                  label: c.full_name,
+                                  value: c.username || '',
+                                })
+                              }
+                              className="mr-3 font-medium text-sky-700 hover:underline"
+                            >
+                              {c.username ? `@${c.username}` : 'Set Username'}
+                            </button>
                             <button type="button" onClick={() => setSelectedCustomer(c)} className="mr-3 font-medium text-emerald-700 hover:underline">
                               History
                             </button>
@@ -2710,6 +2504,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
               <form onSubmit={createShopkeeper} className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
                 <h2 className="font-display text-lg font-semibold">Create Shopkeeper Account</h2>
                 <input required placeholder="Full Name" value={skForm.full_name} onChange={(e) => setSkForm({ ...skForm, full_name: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <div>
+                  <input
+                    required
+                    minLength={3}
+                    maxLength={32}
+                    pattern="[a-z0-9._\-]{3,32}"
+                    placeholder="Login Username (e.g. shop.kumar)"
+                    value={skForm.username}
+                    onChange={(e) => setSkForm({ ...skForm, username: e.target.value.toLowerCase() })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">3–32 chars: lowercase letters, numbers, ., -, _</p>
+                </div>
                 <input required type="email" placeholder="Email Address" value={skForm.email} onChange={(e) => setSkForm({ ...skForm, email: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                 <input placeholder="Mobile Number" value={skForm.mobile_number} onChange={(e) => setSkForm({ ...skForm, mobile_number: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                 <input required type="password" minLength={6} placeholder="Initial Password (min 6 chars)" value={skForm.password} onChange={(e) => setSkForm({ ...skForm, password: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
@@ -2722,7 +2529,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
                     <tr>
                       <th className="px-4 py-3">ID</th>
-                      <th className="px-4 py-3">Name &amp; Email</th>
+                      <th className="px-4 py-3">Name, Username &amp; Email</th>
                       <th className="px-4 py-3 text-right">Processed</th>
                       <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3 text-right">Action</th>
@@ -2737,11 +2544,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                           <td className="px-4 py-3 font-mono text-xs font-bold">{s.shopkeeper_id}</td>
                           <td className="px-4 py-3 text-xs">
                             <p className="font-semibold text-slate-900">{s.full_name}</p>
+                            <p className="font-mono text-[11px] text-emerald-700">
+                              {s.username ? `@${s.username}` : 'No username assigned'}
+                            </p>
                             <p className="text-slate-500">{s.email}</p>
                           </td>
                           <td className="px-4 py-3 text-right font-mono tabular-nums">{s.orders_processed}</td>
                           <td className="px-4 py-3"><StatusText status={s.status} /></td>
-                          <td className="px-4 py-3 text-right text-xs">
+                          <td className="px-4 py-3 text-right text-xs whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setUsernameTarget({
+                                  uid: s.id,
+                                  label: s.full_name,
+                                  value: s.username || '',
+                                })
+                              }
+                              className="mr-3 font-medium text-sky-700 hover:underline"
+                            >
+                              {s.username ? 'Edit Username' : 'Set Username'}
+                            </button>
                             <button
                               type="button"
                               onClick={() => toggleAccountStatus('shopkeepers', s.id, s.status === 'active' ? 'inactive' : 'active')}
@@ -2874,7 +2697,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   <label className="mb-1 block text-xs font-medium text-slate-700">Account / Shop Display Name</label>
                   <input
                     type="text"
-                    placeholder="e.g. Sri Fresh Cuts"
+                    placeholder="e.g. Sree Fresh Cuts"
                     value={upiSettingsDraft.display_name || ''}
                     onChange={(e) => setUpiSettingsDraft({ ...upiSettingsDraft, display_name: e.target.value })}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-700"
@@ -3131,7 +2954,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
                   <input value={settingsDraft.pickup_hours || ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, pickup_hours: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                 </div>
                 <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950">
-                  <strong>Fulfillment Mode:</strong> Store Pickup Only (₹0 delivery fee). Customers collect their orders directly at Sri Fresh Cuts.
+                  <strong>Fulfillment Mode:</strong> Store Pickup Only (₹0 delivery fee). Customers collect their orders directly at Sree Fresh Cuts.
                 </div>
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
                   <strong>Active Payment Method:</strong> UPI QR Code Payment with mandatory UTR number. Cash on Delivery has been disabled for new orders (existing historical COD records remain preserved in Orders and Daily Revenue).
@@ -3904,6 +3727,50 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ user, onLogout, onBack
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {usernameTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4">
+          <form
+            onSubmit={handleAssignUsername}
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <h3 className="font-display text-lg font-bold text-slate-900">
+              Set Username for {usernameTarget.label}
+            </h3>
+            <input
+              required
+              minLength={3}
+              maxLength={32}
+              pattern="[a-z0-9._\-]{3,32}"
+              value={usernameTarget.value}
+              onChange={(e) =>
+                setUsernameTarget({ ...usernameTarget, value: e.target.value.toLowerCase() })
+              }
+              placeholder="e.g. user.name"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+            />
+            <p className="text-[11px] text-slate-500">
+              3–32 characters using lowercase letters, numbers, dot (.), hyphen (-), or underscore (_).
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setUsernameTarget(null)}
+                className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={usernameBusy}
+                className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+              >
+                {usernameBusy ? 'Saving…' : 'Save Username'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

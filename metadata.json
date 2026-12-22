@@ -1,6 +1,6 @@
 {
-  "name": "Sri Fresh Cuts — Fresh Vegetable Shopping & Management",
-  "description": "Sri Fresh Cuts vegetable shopping and management system with Login-first authentication and separate Customer, Shopkeeper, and Admin portals.",
+  "name": "Sree Fresh Cuts — Fresh Vegetable Shopping & Management",
+  "description": "Sree Fresh Cuts vegetable shopping and management system with Login-first authentication and separate Customer, Shopkeeper, and Admin portals.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

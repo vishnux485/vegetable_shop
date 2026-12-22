@@ -24,7 +24,22 @@ import {
   verifySessionToken,
   type StoredProfile,
 } from './server/store.ts';
-import { handleAdminRegistration } from './server/adminRegistration.ts';
+import {
+  handleAdminRegistration,
+  handleCheckAdminUsernameAvailability,
+} from './server/adminRegistration.ts';
+import {
+  handleAdminCreateShopkeeper,
+  handleForgotPasswordUsername,
+  handleLoginWithUsername,
+  handleRegisterCustomer,
+  handleSetUsername,
+} from './server/usernameAuth.ts';
+import {
+  handlePlaceOrder,
+  handleReleaseStock,
+  handleReserveStock,
+} from './server/stockReservation.ts';
 import {
   handleCloudinaryDelete,
   handleCloudinaryPaymentProofUrl,
@@ -167,6 +182,85 @@ async function startServer() {
     res.status(result.status).json(result.body);
   });
 
+  app.post('/api/admin/check-username', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const forwarded = req.headers['x-forwarded-for'];
+    const clientIp =
+      (typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '') ||
+      req.socket?.remoteAddress ||
+      'unknown';
+    const result = await handleCheckAdminUsernameAvailability(req.body, clientIp);
+    res.status(result.status).json(result.body);
+  });
+
+  // Trusted Username Auth & Atomic Account Management (shared with Netlify Functions)
+  const extractClientIp = (req: Request): string => {
+    const forwarded = req.headers['x-forwarded-for'];
+    return (
+      (typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '') ||
+      req.socket?.remoteAddress ||
+      'unknown'
+    );
+  };
+
+  app.post('/api/auth/login-username', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const result = await handleLoginWithUsername(req.body, extractClientIp(req));
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/register-customer', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const result = await handleRegisterCustomer(req.body, extractClientIp(req));
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/set-username', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const result = await handleSetUsername(req.headers.authorization, req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/auth/forgot-password-username', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const result = await handleForgotPasswordUsername(req.body, extractClientIp(req));
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/admin/create-shopkeeper', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const result = await handleAdminCreateShopkeeper(req.headers.authorization, req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  // Trusted Atomic Stock Reservation & Reservation-Consuming Order Placement
+  app.post('/api/stock/reserve', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const result = await handleReserveStock(req.headers.authorization, req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/stock/release', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const result = await handleReleaseStock(req.headers.authorization, req.body);
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/orders/place', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const result = await handlePlaceOrder(req.headers.authorization, req.body);
+    res.status(result.status).json(result.body);
+  });
+
   // Trusted Cloudinary signed upload & safe delete routes (same shared handlers as Netlify Functions)
   app.post('/api/cloudinary/sign-product', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -291,7 +385,7 @@ async function startServer() {
     pushNotification(store, {
       recipient_role: 'customer',
       recipient_profile_id: profileId,
-      title: 'Welcome to FreshHarvest',
+      title: 'Welcome to Sree Fresh Cuts',
       message: `Your customer account ${customerCode} is ready. Explore fresh vegetables and advance pre-orders.`,
       type: 'system',
       reference_id: customerCode,
@@ -3141,7 +3235,7 @@ async function startServer() {
 
   const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`FreshHarvest server running on http://localhost:${PORT}`);
+    console.log(`Sree Fresh Cuts server running on http://localhost:${PORT}`);
   });
 }
 

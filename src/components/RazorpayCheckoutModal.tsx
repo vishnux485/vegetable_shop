@@ -91,7 +91,7 @@ export const RazorpayCheckoutModal: React.FC<RazorpayCheckoutModalProps> = ({
         key: session.keyId,
         amount: Math.round(session.amount * 100),
         currency: 'INR',
-        name: 'Sri Fresh Cuts',
+        name: 'Sree Fresh Cuts',
         description: isPreOrder ? `Full Pre-Order Payment: ${session.itemLabel}` : session.itemLabel,
         order_id: session.razorpayOrderId,
         prefill: session.customer,
@@ -189,7 +189,7 @@ export const RazorpayCheckoutModal: React.FC<RazorpayCheckoutModalProps> = ({
               <Lock className="h-3.5 w-3.5" />
               <span>{session.gatewayMode === 'live' ? 'Razorpay Checkout' : 'Razorpay Test Mode Simulator'}</span>
             </div>
-            <h2 className="mt-1 font-display text-xl font-semibold">Sri Fresh Cuts Payment</h2>
+            <h2 className="mt-1 font-display text-xl font-semibold">Sree Fresh Cuts Payment</h2>
             <p className="mt-0.5 font-mono text-xs text-emerald-200 tabular-nums">{session.razorpayOrderId}</p>
           </div>
           <button

@@ -7,6 +7,7 @@
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "username": { "type": "string", "maxLength": 32 },
         "fullName": { "type": "string", "maxLength": 120 },
         "phoneNumber": { "type": "string", "maxLength": 32 },
         "role": { "type": "string", "enum": ["admin"] },
@@ -24,6 +25,7 @@
         "shopkeeperId": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "fullName": { "type": "string", "maxLength": 120 },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "username": { "type": "string", "maxLength": 32 },
         "mobileNumber": { "type": "string", "maxLength": 32 },
         "status": { "type": "string", "enum": ["active", "inactive"] },
         "ordersProcessed": { "type": "integer" },
@@ -40,6 +42,7 @@
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "fullName": { "type": "string", "maxLength": 120 },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "username": { "type": "string", "maxLength": 32 },
         "mobileNumber": { "type": "string", "maxLength": 32 },
         "address": { "type": "string", "maxLength": 500 },
         "role": { "type": "string", "enum": ["customer", "shopkeeper", "admin"] },
@@ -476,6 +479,33 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "items", "updatedAt"]
+    },
+    "UsernameIndex": {
+      "title": "UsernameIndex",
+      "description": "Strictly private server-side uniqueness index mapping normalized lowercase usernames to Firebase Auth UIDs.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["customer", "shopkeeper", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "updatedAt"]
+    },
+    "StockReservation": {
+      "title": "StockReservation",
+      "description": "Server-managed temporary 10-minute checkout stock reservation. Zero PII. Created and released atomically via Firebase Admin SDK transactions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "consumed", "released", "expired"] },
+        "items": { "type": "array" },
+        "createdAtMs": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "orderInternalId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "customerUid", "status", "items", "createdAtMs", "expiresAtMs"]
     }
   },
   "firestore": {
@@ -483,6 +513,8 @@
     "/shopkeepers/{uid}": { "schema": { "$ref": "#/entities/ShopkeeperRegistry" }, "description": "Trusted shopkeeper UIDs and operational profiles." },
     "/users/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User profiles (PII-isolated)." },
     "/carts/{uid}": { "schema": { "$ref": "#/entities/Cart" }, "description": "Per-customer persisted shopping cart." },
+    "/usernames/{username}": { "schema": { "$ref": "#/entities/UsernameIndex" }, "description": "Private server-side username uniqueness registry (client access denied)." },
+    "/stockReservations/{reservationId}": { "schema": { "$ref": "#/entities/StockReservation" }, "description": "Server-managed 10-minute checkout stock reservations." },
     "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Product categories." },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Admin and customer product catalog (shopkeepers denied)." },
     "/productCosts/{productId}": { "schema": { "$ref": "#/entities/ProductCost" }, "description": "Admin-only purchase costs and margin inputs." },

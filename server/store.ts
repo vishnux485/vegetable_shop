@@ -57,7 +57,7 @@ const PROOFS_DIR = path.join(DATA_DIR, 'payment-proofs');
 export const defaultUpiSettings = (): ManualUpiSettings => ({
   enabled: true,
   upi_id: '',
-  display_name: 'FreshHarvest Market',
+  display_name: 'Sree Fresh Cuts',
   qr_image_url: '',
   instructions:
     'Scan the QR code using Google Pay, PhonePe, Paytm, or any UPI app. Pay the exact order amount, then enter your 12-digit UTR number and upload the confirmation screenshot.',
@@ -629,7 +629,7 @@ const buildSeedStore = (): StoreSchema => {
     inventory_logs,
     notifications,
     settings: {
-      store_name: 'FreshHarvest Market',
+      store_name: 'Sree Fresh Cuts',
       contact_phone: '+91 98400 12345',
       contact_email: 'support@freshharvest.local',
       store_address: '42 Green Market Road, Koramangala, Bengaluru 560034',

@@ -160,7 +160,7 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
             className="flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-900"
           >
             <Leaf className="h-5 w-5 text-emerald-700" />
-            <span>Sri Fresh Cuts</span>
+            <span>Sree Fresh Cuts</span>
           </button>
           <button
             type="button"
@@ -205,31 +205,12 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
           })}
         </nav>
 
-        <div className="border-t border-slate-200 p-3">
-          <button
-            type="button"
-            onClick={onLogout}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-rose-700 hover:bg-rose-50"
-          >
-            <LogOut className="h-4 w-4 shrink-0" />
-            <span>Logout</span>
-          </button>
-        </div>
       </aside>
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-sm sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onLogout}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0"
-              aria-label="Sign out"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Sign Out</span>
-            </button>
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
@@ -242,7 +223,18 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
               {tab === 'search' ? 'Search Orders' : 'Completed Orders'}
             </h1>
           </div>
-          <span className="hidden text-xs font-medium text-slate-500 sm:inline">Shopkeeper</span>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden text-xs font-medium text-slate-500 sm:inline">Shopkeeper</span>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sign Out</span>
+            </button>
+          </div>
         </header>
 
         {toast && (
@@ -430,7 +422,7 @@ export const ShopkeeperPortal: React.FC<ShopkeeperPortalProps> = ({
                           <p className="mt-0.5 text-slate-900">
                             {isLegacyDelivery
                               ? matchedOrder.delivery_address
-                              : 'Collect your order at Sri Fresh Cuts.'}
+                              : 'Collect your order at Sree Fresh Cuts.'}
                           </p>
                         </div>
                       </div>
